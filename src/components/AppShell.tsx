@@ -67,7 +67,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         isMessages ? "h-dvh overflow-hidden" : "min-h-dvh",
       )}
     >
-      <div className={cn("w-full max-w-[1040px] xl:max-w-[1160px] flex", isMessages ? "h-full" : "min-h-dvh")}>
+      <div className={cn("w-full max-w-[1200px] xl:max-w-[1360px] flex", isMessages ? "h-full" : "min-h-dvh")}>
         {/* Desktop left rail (shows labels on xl+ when space fits) */}
         <aside className="hidden md:flex flex-col items-center xl:items-stretch gap-3 w-16 xl:w-48 xl:pr-4 py-5 sticky top-0 h-dvh shrink-0">
           <Link
