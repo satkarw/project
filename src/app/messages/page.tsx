@@ -133,7 +133,7 @@ function MessagesInner() {
       clearTimeout(t);
       void supabase.removeChannel(channel);
     };
-  }, [user, active]);
+  }, [user, active, markDmsSeen]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });

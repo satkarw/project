@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCheck, Heart, MessageSquare, UserPlus } from "lucide-react";
+import { AtSign, CheckCheck, Heart, MessageSquare, Repeat2, UserPlus } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import type { AppNotification } from "@/lib/supabase/types";
@@ -12,12 +12,16 @@ const icons = {
   like: Heart,
   reply: MessageSquare,
   follow: UserPlus,
+  repost: Repeat2,
+  mention: AtSign,
 };
 
 const labels = {
   like: "liked your post",
   reply: "replied to your post",
   follow: "followed you",
+  repost: "reposted your post",
+  mention: "mentioned you in a post",
 };
 
 export default function NotificationsPage() {

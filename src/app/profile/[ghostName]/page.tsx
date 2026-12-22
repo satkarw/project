@@ -2,30 +2,121 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { Camera, Loader2, LogOut, MessageCircle } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { AnimatePresence, motion } from "framer-motion";
+import { Calendar, Camera, Loader2, LogOut, MessageCircle, X } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Avatar } from "@/components/Avatar";
 import { PostCard } from "@/components/PostCard";
+import { PostComposer } from "@/components/PostComposer";
 import { SkeletonCard } from "@/components/SkeletonCard";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
 import type { FeedPost, Profile } from "@/lib/supabase/types";
+import { cn, formatJoinDate, validateGhostName } from "@/lib/utils";
+
+type ProfileTab = "posts" | "reposts" | "likes" | "saved";
 
 export default function ProfilePage() {
   const { ghostName } = useParams<{ ghostName: string }>();
+  const router = useRouter();
   const { user, openAuthModal, signOut, refreshProfile, toast } = useApp();
   const [target, setTarget] = useState<Profile | null>(null);
-  const [posts, setPosts] = useState<FeedPost[]>([]);
+  const [tab, setTab] = useState<ProfileTab>("posts");
+  const [items, setItems] = useState<FeedPost[]>([]);
+  const [postCount, setPostCount] = useState(0);
   const [followers, setFollowers] = useState(0);
   const [following, setFollowing] = useState(0);
   const [isFollowing, setIsFollowing] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingTab, setLoadingTab] = useState(false);
   const [bioDraft, setBioDraft] = useState("");
+  const [handleDraft, setHandleDraft] = useState("");
   const [editingBio, setEditingBio] = useState(false);
   const [savingBio, setSavingBio] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [listModal, setListModal] = useState<"followers" | "following" | null>(null);
+  const [listProfiles, setListProfiles] = useState<Profile[]>([]);
+  const [loadingList, setLoadingList] = useState(false);
   const avatarRef = useRef<HTMLInputElement>(null);
+  const bannerRef = useRef<HTMLInputElement>(null);
+
+  const isOwn = Boolean(user && target && user.id === target.id);
+
+  const loadTab = useCallback(async (prof: Profile, nextTab: ProfileTab) => {
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+    setLoadingTab(true);
+
+    if (nextTab === "posts") {
+      const { data } = await supabase
+        .from("posts_public")
+        .select("*")
+        .eq("author_id", prof.id)
+        .eq("is_anonymous", false)
+        .is("parent_id", null)
+        .order("created_at", { ascending: false });
+      const rows = (data ?? []) as FeedPost[];
+      setItems(rows);
+      setPostCount(rows.length);
+    } else if (nextTab === "reposts") {
+      const { data: rpRows, error } = await supabase
+        .from("reposts")
+        .select("post_id")
+        .eq("user_id", prof.id)
+        .order("created_at", { ascending: false })
+        .limit(40);
+      if (error) {
+        setItems([]);
+      } else {
+        const ids = (rpRows ?? []).map((r) => r.post_id);
+        if (ids.length === 0) {
+          setItems([]);
+        } else {
+          const { data } = await supabase.from("posts_public").select("*").in("id", ids);
+          const byId = new Map(((data ?? []) as FeedPost[]).map((p) => [p.id, p]));
+          setItems(ids.map((id) => byId.get(id)).filter(Boolean) as FeedPost[]);
+        }
+      }
+    } else if (nextTab === "likes") {
+      const { data: likeRows } = await supabase
+        .from("likes")
+        .select("post_id")
+        .eq("user_id", prof.id)
+        .order("created_at", { ascending: false })
+        .limit(40);
+      const ids = (likeRows ?? []).map((l) => l.post_id);
+      if (ids.length === 0) {
+        setItems([]);
+      } else {
+        const { data } = await supabase.from("posts_public").select("*").in("id", ids);
+        const byId = new Map(((data ?? []) as FeedPost[]).map((p) => [p.id, p]));
+        setItems(ids.map((id) => byId.get(id)).filter(Boolean) as FeedPost[]);
+      }
+    } else if (nextTab === "saved") {
+      const { data: bmRows, error } = await supabase
+        .from("bookmarks")
+        .select("post_id")
+        .eq("user_id", prof.id)
+        .order("created_at", { ascending: false })
+        .limit(40);
+      if (error) {
+        setItems([]);
+        toast("Run PENDING_SQL.md migration to enable Saved bookmarks", "info");
+      } else {
+        const ids = (bmRows ?? []).map((b) => b.post_id);
+        if (ids.length === 0) {
+          setItems([]);
+        } else {
+          const { data } = await supabase.from("posts_public").select("*").in("id", ids);
+          const byId = new Map(((data ?? []) as FeedPost[]).map((p) => [p.id, p]));
+          setItems(ids.map((id) => byId.get(id)).filter(Boolean) as FeedPost[]);
+        }
+      }
+    }
+    setLoadingTab(false);
+  }, [toast]);
 
   const loadProfile = useCallback(async () => {
     const supabase = getSupabaseBrowser();
@@ -36,7 +127,7 @@ export default function ProfilePage() {
 
     const { data: prof } = await supabase
       .from("profiles")
-      .select("id, ghost_name, bio, avatar_url, created_at")
+      .select("*")
       .eq("ghost_name", decodeURIComponent(ghostName))
       .maybeSingle();
 
@@ -46,55 +137,84 @@ export default function ProfilePage() {
       return;
     }
 
-    setTarget(prof);
-    setBioDraft(prof.bio ?? "");
+    const p = prof as Profile;
+    setTarget(p);
+    setBioDraft(p.bio ?? "");
+    setHandleDraft(p.ghost_name);
 
-    const [{ data: postRows }, { count: followerCount }, { count: followingCount }] =
-      await Promise.all([
-        supabase
-          .from("posts_public")
-          .select("*")
-          .eq("author_id", prof.id)
-          .eq("is_anonymous", false)
-          .is("parent_id", null)
-          .order("created_at", { ascending: false }),
-        supabase
-          .from("follows")
-          .select("*", { count: "exact", head: true })
-          .eq("following_id", prof.id),
-        supabase
-          .from("follows")
-          .select("*", { count: "exact", head: true })
-          .eq("follower_id", prof.id),
-      ]);
+    const [{ count: followerCount }, { count: followingCount }] = await Promise.all([
+      supabase
+        .from("follows")
+        .select("*", { count: "exact", head: true })
+        .eq("following_id", p.id),
+      supabase
+        .from("follows")
+        .select("*", { count: "exact", head: true })
+        .eq("follower_id", p.id),
+    ]);
 
-    setPosts((postRows ?? []) as FeedPost[]);
     setFollowers(followerCount ?? 0);
     setFollowing(followingCount ?? 0);
 
-    if (user && user.id !== prof.id) {
+    if (user && user.id !== p.id) {
       const { data: f } = await supabase
         .from("follows")
         .select("follower_id")
         .eq("follower_id", user.id)
-        .eq("following_id", prof.id)
+        .eq("following_id", p.id)
         .maybeSingle();
       setIsFollowing(Boolean(f));
     } else {
       setIsFollowing(false);
     }
 
+    await loadTab(p, "posts");
     setLoading(false);
-  }, [ghostName, user]);
+  }, [ghostName, user, loadTab]);
 
   useEffect(() => {
     const t = setTimeout(() => {
+      setTab("posts");
       void loadProfile();
     }, 0);
     return () => clearTimeout(t);
   }, [loadProfile]);
 
-  const isOwn = Boolean(user && target && user.id === target.id);
+  const handleTabChange = (next: ProfileTab) => {
+    setTab(next);
+    if (target) void loadTab(target, next);
+  };
+
+  const openFollowList = async (kind: "followers" | "following") => {
+    if (!target) return;
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+    setListModal(kind);
+    setLoadingList(true);
+
+    const { data: rows } = await supabase
+      .from("follows")
+      .select(kind === "followers" ? "follower_id" : "following_id")
+      .eq(kind === "followers" ? "following_id" : "follower_id", target.id)
+      .limit(50);
+
+    const ids = (rows ?? []).map((r) =>
+      kind === "followers"
+        ? (r as { follower_id: string }).follower_id
+        : (r as { following_id: string }).following_id,
+    );
+
+    if (ids.length === 0) {
+      setListProfiles([]);
+    } else {
+      const { data: profs } = await supabase
+        .from("profiles")
+        .select("id, ghost_name, bio, avatar_url, created_at")
+        .in("id", ids);
+      setListProfiles((profs ?? []) as Profile[]);
+    }
+    setLoadingList(false);
+  };
 
   const toggleFollow = async () => {
     if (!user) {
@@ -129,22 +249,50 @@ export default function ProfilePage() {
 
   const handleSaveBio = async () => {
     if (!isOwn || !target) return;
+    const nextHandle = handleDraft.trim();
+    const handleErr = validateGhostName(nextHandle);
+    if (handleErr) {
+      toast(handleErr, "error");
+      return;
+    }
     const supabase = getSupabaseBrowser();
     if (!supabase) return;
     setSavingBio(true);
     const { error } = await supabase
       .from("profiles")
-      .update({ bio: bioDraft.trim() })
+      .update({ bio: bioDraft.trim(), ghost_name: nextHandle })
       .eq("id", target.id);
     setSavingBio(false);
     if (error) {
-      toast("Could not save bio", "error");
+      toast(
+        error.code === "23505" ? "That ghost name is already taken." : "Could not save profile",
+        "error",
+      );
       return;
     }
-    setTarget({ ...target, bio: bioDraft.trim() });
+    const renamed = nextHandle !== target.ghost_name;
+    setTarget({ ...target, bio: bioDraft.trim(), ghost_name: nextHandle });
     setEditingBio(false);
-    toast("Bio updated");
+    toast("Profile updated");
     await refreshProfile();
+    if (renamed) router.replace(`/profile/${encodeURIComponent(nextHandle)}`);
+  };
+
+  const handleTogglePin = async (postId: string) => {
+    if (!isOwn || !target) return;
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+    const nextPin = target.pinned_post_id === postId ? null : postId;
+    const { error } = await supabase
+      .from("profiles")
+      .update({ pinned_post_id: nextPin })
+      .eq("id", target.id);
+    if (error) {
+      toast("Run PENDING_SQL.md migration to enable pinned posts", "error");
+      return;
+    }
+    setTarget({ ...target, pinned_post_id: nextPin });
+    toast(nextPin ? "Post pinned" : "Post unpinned", "info");
   };
 
   const handleAvatarUpload = async (file: File | undefined) => {
@@ -178,6 +326,43 @@ export default function ProfilePage() {
     }
   };
 
+  const handleBannerUpload = async (file: File | undefined) => {
+    if (!file || !isOwn || !user || !target) return;
+    const err = validateImageFile(file);
+    if (err) {
+      toast(err, "error");
+      return;
+    }
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+
+    setUploadingBanner(true);
+    try {
+      const compressed = await compressImageToWebp(file, 1400, 0.8);
+      const path = `${user.id}/banner-${Date.now()}.${compressed.ext}`;
+      const { error } = await supabase.storage
+        .from("media")
+        .upload(path, compressed.blob, { contentType: compressed.contentType });
+      if (error) throw error;
+
+      const bannerUrl = supabase.storage.from("media").getPublicUrl(path).data.publicUrl;
+      const { error: updErr } = await supabase
+        .from("profiles")
+        .update({ banner_url: bannerUrl })
+        .eq("id", user.id);
+      if (updErr) {
+        toast("Run PENDING_SQL.md migration to enable banners", "error");
+        return;
+      }
+      setTarget({ ...target, banner_url: bannerUrl });
+      toast("Banner updated");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Banner upload failed", "error");
+    } finally {
+      setUploadingBanner(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="p-4 space-y-3">
@@ -195,14 +380,59 @@ export default function ProfilePage() {
     );
   }
 
+  const tabs: Array<{ id: ProfileTab; label: string }> = isOwn
+    ? [
+        { id: "posts", label: "Posts" },
+        { id: "reposts", label: "Reposts" },
+        { id: "likes", label: "Likes" },
+        { id: "saved", label: "Saved" },
+      ]
+    : [
+        { id: "posts", label: "Posts" },
+        { id: "reposts", label: "Reposts" },
+        { id: "likes", label: "Likes" },
+      ];
+
   return (
     <div>
       {/* Cover banner */}
-      <div className="h-32 bg-gradient-to-br from-neutral-900 via-neutral-950 to-black border-b border-neutral-800" />
+      <div className="relative h-36 sm:h-40 bg-gradient-to-br from-neutral-900 via-neutral-950 to-black border-b border-neutral-800 overflow-hidden">
+        {target.banner_url && (
+          <img
+            src={target.banner_url}
+            alt="Profile banner"
+            className="h-full w-full object-cover"
+          />
+        )}
+        {isOwn && (
+          <>
+            <input
+              ref={bannerRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => void handleBannerUpload(e.target.files?.[0])}
+            />
+            <button
+              onClick={() => bannerRef.current?.click()}
+              disabled={uploadingBanner}
+              title="Change banner"
+              aria-label="Change banner"
+              className="absolute right-3 top-3 rounded-full border border-neutral-700/80 bg-black/65 p-2 text-white backdrop-blur hover:bg-black disabled:opacity-60 cursor-pointer"
+            >
+              {uploadingBanner ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
+            </button>
+          </>
+        )}
+      </div>
 
-      <div className="px-4 pb-5 border-b border-neutral-800">
+      <div className="px-4 pb-4 border-b border-neutral-800">
         <div className="-mt-10 flex items-end justify-between gap-3">
-          <div className="relative">
+          <div className="relative z-10">
             <Avatar
               src={target.avatar_url}
               alt={target.ghost_name}
@@ -272,6 +502,14 @@ export default function ProfilePage() {
 
         {editingBio ? (
           <div className="mt-2 flex flex-col gap-2">
+            <input
+              type="text"
+              value={handleDraft}
+              onChange={(e) => setHandleDraft(e.target.value)}
+              maxLength={24}
+              placeholder="ghost_name"
+              className="w-full rounded-xl border border-neutral-700 bg-black px-3 py-2 text-sm text-white focus:border-white focus:outline-none"
+            />
             <textarea
               value={bioDraft}
               onChange={(e) => setBioDraft(e.target.value)}
@@ -313,34 +551,149 @@ export default function ProfilePage() {
           </div>
         )}
 
+        <div className="mt-2.5 flex items-center gap-1.5 text-xs text-neutral-500">
+          <Calendar className="h-3.5 w-3.5" />
+          Joined {formatJoinDate(target.created_at)}
+        </div>
+
         <div className="mt-3 flex gap-4 text-xs text-neutral-400">
-          <span>
+          <button
+            onClick={() => void openFollowList("following")}
+            className="hover:underline cursor-pointer"
+          >
             <strong className="text-white">{following}</strong> Following
-          </span>
-          <span>
+          </button>
+          <button
+            onClick={() => void openFollowList("followers")}
+            className="hover:underline cursor-pointer"
+          >
             <strong className="text-white">{followers}</strong> Followers
-          </span>
+          </button>
           <span>
-            <strong className="text-white">{posts.length}</strong> Posts
+            <strong className="text-white">{postCount}</strong> Posts
           </span>
         </div>
       </div>
 
+      {/* Profile tabs */}
+      <div className="flex border-b border-neutral-800 text-sm">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => handleTabChange(t.id)}
+            className={cn(
+              "flex-1 py-2.5 font-medium transition relative cursor-pointer",
+              tab === t.id ? "text-white" : "text-neutral-500 hover:text-neutral-300",
+            )}
+          >
+            {t.label}
+            {tab === t.id && (
+              <span className="absolute inset-x-4 sm:inset-x-8 bottom-0 h-0.5 rounded-full bg-white" />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {isOwn && tab === "posts" && (
+        <PostComposer onPosted={() => void loadTab(target, "posts")} />
+      )}
+
       <div className="p-3 sm:p-4 space-y-3">
-        {posts.length === 0 ? (
+        {loadingTab ? (
+          <>
+            <SkeletonCard />
+            <SkeletonCard />
+          </>
+        ) : items.length === 0 ? (
           <p className="py-10 text-center text-sm text-neutral-500">
-            No public posts yet.
+            {tab === "posts" && "No public posts yet."}
+            {tab === "reposts" && "No reposts yet."}
+            {tab === "likes" && "No liked posts yet."}
+            {tab === "saved" && "No saved bookmarks yet."}
           </p>
         ) : (
-          posts.map((post) => (
+          (tab === "posts" && target.pinned_post_id
+            ? [
+                ...items.filter((p) => p.id === target.pinned_post_id),
+                ...items.filter((p) => p.id !== target.pinned_post_id),
+              ]
+            : items
+          ).map((post) => (
             <PostCard
               key={post.id}
               post={post}
-              onDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              isPinned={tab === "posts" && post.id === target.pinned_post_id}
+              onTogglePin={isOwn && tab === "posts" ? (id) => void handleTogglePin(id) : undefined}
+              onDeleted={(id) => {
+                setItems((prev) => prev.filter((p) => p.id !== id));
+                if (tab === "posts") setPostCount((c) => Math.max(0, c - 1));
+              }}
             />
           ))
         )}
       </div>
+
+      {/* Followers / Following modal */}
+      <AnimatePresence>
+        {listModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setListModal(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-950 overflow-hidden shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
+                <h2 className="font-semibold capitalize">{listModal}</h2>
+                <button
+                  onClick={() => setListModal(null)}
+                  aria-label="Close"
+                  className="rounded-lg p-1 text-neutral-400 hover:bg-neutral-900 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="max-h-80 overflow-y-auto no-scrollbar divide-y divide-neutral-900">
+                {loadingList ? (
+                  <div className="flex justify-center py-8 text-neutral-500">
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  </div>
+                ) : listProfiles.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-neutral-500">
+                    No {listModal} yet.
+                  </p>
+                ) : (
+                  listProfiles.map((p) => (
+                    <Link
+                      key={p.id}
+                      href={`/profile/${p.ghost_name}`}
+                      onClick={() => setListModal(null)}
+                      className="flex items-center gap-3 px-4 py-3 hover:bg-neutral-900/60 transition"
+                    >
+                      <Avatar src={p.avatar_url} alt={p.ghost_name} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          @{p.ghost_name}
+                        </p>
+                        {p.bio && (
+                          <p className="text-xs text-neutral-400 truncate">{p.bio}</p>
+                        )}
+                      </div>
+                    </Link>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

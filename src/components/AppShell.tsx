@@ -1,19 +1,42 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Bell, Home, LogIn, MessageCircle, User } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Bell, Home, LogIn, MessageCircle, Search, User } from "lucide-react";
 import { useApp } from "./AppProvider";
+import { RightSidebar } from "./RightSidebar";
 import { cn } from "@/lib/utils";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { profile, user, configured, hasUnreadNotif, hasUnreadDm, openAuthModal } = useApp();
   const isMessages = pathname.startsWith("/messages");
+
+  // Press "/" outside text fields to jump straight to Explore search.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      e.preventDefault();
+      router.push("/explore");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [router]);
 
   const profileHref = profile ? `/profile/${profile.ghost_name}` : "/";
   const navItems = [
     { href: "/", label: "Feed", icon: Home, active: pathname === "/", dot: false },
+    {
+      href: "/explore",
+      label: "Explore",
+      icon: Search,
+      active: pathname.startsWith("/explore"),
+      dot: false,
+    },
     {
       href: "/messages",
       label: "DMs",
@@ -44,7 +67,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         isMessages ? "h-dvh overflow-hidden" : "min-h-dvh",
       )}
     >
-      <div className={cn("w-full max-w-[780px] flex", isMessages ? "h-full" : "min-h-dvh")}>
+      <div className={cn("w-full max-w-[1040px] flex", isMessages ? "h-full" : "min-h-dvh")}>
         {/* Desktop left rail */}
         <aside className="hidden md:flex flex-col items-center gap-4 w-16 py-5 sticky top-0 h-dvh shrink-0">
           <Link
@@ -61,7 +84,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 key={label}
                 href={href}
                 onClick={(e) => {
-                  if (!user && label !== "Feed") {
+                  if (!user && label !== "Feed" && label !== "Explore") {
                     e.preventDefault();
                     openAuthModal();
                   }
@@ -110,6 +133,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
           {children}
         </main>
+
+        <RightSidebar />
       </div>
 
       {/* Mobile bottom navigation */}
@@ -119,7 +144,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             key={label}
             href={href}
             onClick={(e) => {
-              if (!user && label !== "Feed") {
+              if (!user && label !== "Feed" && label !== "Explore") {
                 e.preventDefault();
                 openAuthModal();
               }

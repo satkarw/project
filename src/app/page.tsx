@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Ghost } from "lucide-react";
+import { ArrowUp, Ghost } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
 import { useApp } from "@/components/AppProvider";
 import { PostComposer } from "@/components/PostComposer";
 import { PostCard } from "@/components/PostCard";
@@ -18,6 +19,7 @@ export default function HomePage() {
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [loading, setLoading] = useState(configured);
   const [hasMore, setHasMore] = useState(false);
+  const [pendingNew, setPendingNew] = useState(0);
 
   const loadPosts = useCallback(
     async (reset = true) => {
@@ -62,6 +64,7 @@ export default function HomePage() {
       const next = (data ?? []) as FeedPost[];
       setPosts((prev) => (reset ? next : [...prev, ...next]));
       setHasMore(next.length === PAGE_SIZE);
+      if (reset) setPendingNew(0);
       setLoading(false);
     },
     [tab, user, posts.length],
@@ -73,6 +76,28 @@ export default function HomePage() {
     }, 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, user?.id]);
+
+  // Live "New posts" pill when someone else publishes a top-level post
+  useEffect(() => {
+    const supabase = getSupabaseBrowser();
+    if (!supabase || tab !== "all") return;
+    const channel = supabase
+      .channel("feed:new-posts")
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "posts" },
+        (payload) => {
+          const row = payload.new as { parent_id?: string | null; author_id?: string };
+          if (!row.parent_id && row.author_id !== user?.id) {
+            setPendingNew((c) => c + 1);
+          }
+        },
+      )
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [tab, user?.id]);
 
   return (
@@ -113,6 +138,28 @@ export default function HomePage() {
       </header>
 
       <PostComposer onPosted={() => void loadPosts(true)} />
+
+      <AnimatePresence>
+        {pendingNew > 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            className="sticky top-[102px] z-20 flex justify-center pt-3 pointer-events-none"
+          >
+            <button
+              onClick={() => {
+                window.scrollTo({ top: 0, behavior: "smooth" });
+                void loadPosts(true);
+              }}
+              className="pointer-events-auto flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black shadow-xl hover:bg-neutral-200 active:scale-95 transition cursor-pointer"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+              {pendingNew} new {pendingNew === 1 ? "post" : "posts"}
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="p-3 sm:p-4 space-y-3">
         {loading ? (

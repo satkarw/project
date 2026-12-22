@@ -1,18 +1,21 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Ghost, ImagePlus, Loader2, X } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { Avatar } from "./Avatar";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
-import { cn } from "@/lib/utils";
+import type { Profile } from "@/lib/supabase/types";
+import { cn, extractMentions } from "@/lib/utils";
 
 interface PostComposerProps {
   parentId?: string;
   placeholder?: string;
   onPosted: () => void;
 }
+
+const ACTIVE_MENTION_RE = /(?:^|\s)@([a-zA-Z0-9_]{1,24})$/;
 
 export function PostComposer({
   parentId,
@@ -27,7 +30,53 @@ export function PostComposer({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionMatches, setMentionMatches] = useState<Profile[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!mentionQuery) return;
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+    const t = setTimeout(async () => {
+      const { data } = await supabase
+        .from("profiles")
+        .select("id, ghost_name, bio, avatar_url, created_at")
+        .ilike("ghost_name", `${mentionQuery}%`)
+        .limit(5);
+      setMentionMatches((data ?? []) as Profile[]);
+    }, 120);
+    return () => clearTimeout(t);
+  }, [mentionQuery]);
+
+  const updateMentionQuery = (text: string, cursor: number) => {
+    const before = text.slice(0, cursor);
+    const match = before.match(ACTIVE_MENTION_RE);
+    if (match) {
+      setMentionQuery(match[1]);
+    } else {
+      setMentionQuery(null);
+      setMentionMatches([]);
+    }
+  };
+
+  const insertMention = (handle: string) => {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? body.length;
+    const before = body.slice(0, cursor).replace(/@([a-zA-Z0-9_]{1,24})$/, `@${handle} `);
+    const after = body.slice(cursor);
+    const next = `${before}${after}`;
+    setBody(next);
+    setMentionQuery(null);
+    setMentionMatches([]);
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(before.length, before.length);
+      }
+    });
+  };
 
   const handleFile = (next: File | undefined) => {
     if (!next) return;
@@ -69,6 +118,8 @@ export function PostComposer({
 
     setSubmitting(true);
     setError(null);
+    setMentionQuery(null);
+    setMentionMatches([]);
 
     try {
       let imageUrl: string | null = null;
@@ -86,33 +137,60 @@ export function PostComposer({
       }
 
       setStatus("Posting...");
-      const { error: insertErr } = await supabase.from("posts").insert({
-        author_id: user.id,
-        body: trimmed,
-        image_url: imageUrl,
-        is_anonymous: isAnonymous,
-        parent_id: parentId ?? null,
-      });
+      const { data: inserted, error: insertErr } = await supabase
+        .from("posts")
+        .insert({
+          author_id: user.id,
+          body: trimmed,
+          image_url: imageUrl,
+          is_anonymous: isAnonymous,
+          parent_id: parentId ?? null,
+        })
+        .select("id")
+        .single();
       if (insertErr) throw insertErr;
 
-      // Notify parent post author on reply (skip self and anonymous replies)
-      if (parentId && !isAnonymous) {
-        const { data: parentPost } = await supabase
-          .from("posts")
-          .select("author_id")
-          .eq("id", parentId)
-          .maybeSingle();
-        if (parentPost && parentPost.author_id !== user.id) {
-          await supabase.from("notifications").insert({
-            user_id: parentPost.author_id,
-            actor_id: user.id,
-            type: "reply",
-            post_id: parentId,
-          });
+      // Skip notifications when anonymous so authorship is never leaked.
+      if (!isAnonymous && inserted) {
+        const targetPostId = parentId ?? inserted.id;
+        if (parentId) {
+          const { data: parentPost } = await supabase
+            .from("posts")
+            .select("author_id")
+            .eq("id", parentId)
+            .maybeSingle();
+          if (parentPost && parentPost.author_id !== user.id) {
+            await supabase.from("notifications").insert({
+              user_id: parentPost.author_id,
+              actor_id: user.id,
+              type: "reply",
+              post_id: parentId,
+            });
+          }
+        }
+
+        const mentioned = extractMentions(trimmed);
+        if (mentioned.length > 0) {
+          const { data: mentionedProfs } = await supabase
+            .from("profiles")
+            .select("id")
+            .in("ghost_name", mentioned)
+            .neq("id", user.id);
+          if (mentionedProfs && mentionedProfs.length > 0) {
+            await supabase.from("notifications").insert(
+              mentionedProfs.map((p) => ({
+                user_id: p.id,
+                actor_id: user.id,
+                type: "mention",
+                post_id: targetPostId,
+              })),
+            );
+          }
         }
       }
 
       setBody("");
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
       clearImage();
       setIsAnonymous(false);
       toast(parentId ? "Reply posted" : isAnonymous ? "Posted anonymously" : "Posted!");
@@ -130,7 +208,7 @@ export function PostComposer({
   const remaining = 1000 - body.length;
 
   return (
-    <div className="border-b border-neutral-800 px-4 py-4">
+    <div className="mx-3 sm:mx-4 mt-4 mb-2 rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-4 shadow-sm focus-within:border-neutral-700 transition-colors">
       <div className="flex gap-3">
         <Avatar
           src={profile?.avatar_url}
@@ -138,18 +216,54 @@ export function PostComposer({
           anonymous={isAnonymous}
         />
 
-        <div className="flex-1 min-w-0">
+        <div className="relative flex-1 min-w-0">
           <textarea
+            ref={textareaRef}
             value={body}
             onChange={(e) => {
               setBody(e.target.value);
+              e.target.style.height = "auto";
+              e.target.style.height = `${e.target.scrollHeight}px`;
+              updateMentionQuery(e.target.value, e.target.selectionStart ?? e.target.value.length);
               if (error) setError(null);
+            }}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void handleSubmit();
+              } else if (e.key === "Escape" && mentionMatches.length > 0) {
+                setMentionQuery(null);
+                setMentionMatches([]);
+              } else if (e.key === "Tab" && mentionMatches.length > 0) {
+                e.preventDefault();
+                insertMention(mentionMatches[0].ghost_name);
+              }
             }}
             rows={2}
             maxLength={1000}
             placeholder={placeholder}
-            className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder-neutral-500 focus:outline-none"
+            className="w-full max-h-60 resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder-neutral-500 focus:outline-none"
           />
+
+          {/* Live @mention autocomplete */}
+          {mentionQuery && mentionMatches.length > 0 && (
+            <div className="absolute left-0 top-full z-30 mt-1 w-60 overflow-hidden rounded-xl border border-neutral-700 bg-neutral-950 shadow-2xl">
+              {mentionMatches.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(m.ghost_name);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm hover:bg-neutral-900 transition cursor-pointer"
+                >
+                  <Avatar src={m.avatar_url} alt={m.ghost_name} size="sm" />
+                  <span className="font-medium text-white truncate">@{m.ghost_name}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {preview && (
             <div className="relative mt-2 w-fit overflow-hidden rounded-xl border border-neutral-800">
@@ -167,7 +281,7 @@ export function PostComposer({
 
           {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
 
-          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-neutral-900">
+          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-neutral-800/70">
             <div className="flex items-center gap-1.5">
               <input
                 ref={fileRef}
@@ -180,7 +294,7 @@ export function PostComposer({
                 type="button"
                 onClick={() => (user ? fileRef.current?.click() : openAuthModal())}
                 title="Add photo"
-                className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-neutral-900 hover:text-white transition cursor-pointer"
+                className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-white transition cursor-pointer"
               >
                 <ImagePlus className="h-4 w-4" />
                 <span className="hidden sm:inline">Photo</span>
@@ -194,8 +308,8 @@ export function PostComposer({
                 className={cn(
                   "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs border transition cursor-pointer",
                   isAnonymous
-                    ? "border-neutral-500 bg-neutral-900 text-white"
-                    : "border-transparent text-neutral-400 hover:bg-neutral-900 hover:text-white",
+                    ? "border-neutral-500 bg-neutral-800 text-white"
+                    : "border-transparent text-neutral-400 hover:bg-neutral-800 hover:text-white",
                 )}
               >
                 <Ghost className="h-4 w-4" />
