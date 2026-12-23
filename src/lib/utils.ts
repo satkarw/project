@@ -24,6 +24,34 @@ export function formatRelativeTime(iso: string): string {
   );
 }
 
+export function formatChatDivider(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+
+  if (dayDiff <= 0) {
+    const diffMin = Math.max(0, Math.floor((now.getTime() - date.getTime()) / 60_000));
+    if (diffMin < 1) return "Just now";
+    if (diffMin < 60) return `${diffMin} min ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    return `${diffHr} ${diffHr === 1 ? "hour" : "hours"} ago`;
+  }
+  if (dayDiff === 1) {
+    const time = new Intl.DateTimeFormat("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(date);
+    return `Yesterday ${time}`;
+  }
+  if (dayDiff < 30) return `${dayDiff} days ago`;
+  if (dayDiff < 365) {
+    const months = Math.max(1, Math.floor(dayDiff / 30));
+    return `${months} ${months === 1 ? "month" : "months"} ago`;
+  }
+  const years = Math.max(1, Math.floor(dayDiff / 365));
+  return `${years} ${years === 1 ? "year" : "years"} ago`;
+}
+
 export function formatJoinDate(iso: string): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric" }).format(
     new Date(iso),

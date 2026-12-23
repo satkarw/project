@@ -64,10 +64,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div
       className={cn(
         "bg-black text-neutral-100 flex justify-center",
-        isMessages ? "h-dvh overflow-hidden" : "min-h-dvh",
+        isMessages ? "fixed inset-0 overflow-hidden overscroll-none" : "min-h-dvh",
       )}
     >
-      <div className={cn("w-full max-w-[1300px] xl:max-w-[1460px] flex", isMessages ? "h-full" : "min-h-dvh")}>
+      <div className={cn("w-full max-w-[1300px] xl:max-w-[1460px] flex", isMessages ? "h-full min-h-0 overflow-hidden" : "min-h-dvh")}>
         {/* Desktop left rail (shows labels on xl+ when space fits) */}
         <aside className="hidden md:flex flex-col items-center xl:items-stretch gap-3 w-16 xl:w-48 xl:pr-4 py-5 sticky top-0 h-dvh shrink-0">
           <Link

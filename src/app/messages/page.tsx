@@ -10,9 +10,15 @@ import { ImageLightbox } from "@/components/ImageLightbox";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
 import type { DirectMessage, Profile } from "@/lib/supabase/types";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { cn, formatChatDivider, formatRelativeTime } from "@/lib/utils";
 
 type LocalMessage = DirectMessage & { status?: "sending" | "sent" | "failed" };
+type ContactMeta = { lastAt: string; lastSenderId: string };
+
+const CHAT_GAP_MS = 60 * 60 * 1000;
+
+const sortByLatest = (list: Profile[], meta: Record<string, ContactMeta>) =>
+  [...list].sort((a, b) => (meta[b.id]?.lastAt ?? "").localeCompare(meta[a.id]?.lastAt ?? ""));
 
 function MessagesInner() {
   const { user, openAuthModal, markDmsSeen, toast } = useApp();
@@ -20,6 +26,9 @@ function MessagesInner() {
   const toParam = params.get("to");
 
   const [contacts, setContacts] = useState<Profile[]>([]);
+  const [contactMeta, setContactMeta] = useState<Record<string, ContactMeta>>({});
+  const [seenByPeer, setSeenByPeer] = useState<Record<string, string>>({});
+  const [revealedId, setRevealedId] = useState<string | null>(null);
   const [loadingContacts, setLoadingContacts] = useState(true);
   const [search, setSearch] = useState("");
   const [active, setActive] = useState<Profile | null>(null);
@@ -33,6 +42,16 @@ function MessagesInner() {
   const fileRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  // shortcut: per-device read state in localStorage; move to a messages.read_at column for cross-device sync.
+  const markPeerSeen = useCallback(
+    (peerId: string, at = new Date().toISOString()) => {
+      if (!user) return;
+      localStorage.setItem(`gp_seen_dm_${user.id}_${peerId}`, at);
+      setSeenByPeer((prev) => ({ ...prev, [peerId]: at }));
+    },
+    [user],
+  );
+
   const loadContacts = useCallback(async () => {
     const supabase = getSupabaseBrowser();
     if (!supabase || !user) {
@@ -42,22 +61,31 @@ function MessagesInner() {
 
     const { data: msgRows } = await supabase
       .from("messages")
-      .select("sender_id, recipient_id")
+      .select("sender_id, recipient_id, created_at")
       .or(`sender_id.eq.${user.id},recipient_id.eq.${user.id}`)
       .order("created_at", { ascending: false })
-      .limit(100);
+      .limit(200);
 
-    const ids = new Set<string>();
+    const meta: Record<string, ContactMeta> = {};
+    const seen: Record<string, string> = {};
     (msgRows ?? []).forEach((m) => {
-      ids.add(m.sender_id === user.id ? m.recipient_id : m.sender_id);
+      const peerId = m.sender_id === user.id ? m.recipient_id : m.sender_id;
+      if (!meta[peerId]) {
+        meta[peerId] = { lastAt: m.created_at, lastSenderId: m.sender_id };
+        const stored = localStorage.getItem(`gp_seen_dm_${user.id}_${peerId}`);
+        if (stored) seen[peerId] = stored;
+      }
     });
 
-    if (ids.size > 0) {
+    const ids = Object.keys(meta);
+    if (ids.length > 0) {
       const { data: profs } = await supabase
         .from("profiles")
         .select("id, ghost_name, bio, avatar_url, created_at")
-        .in("id", Array.from(ids));
-      setContacts((profs ?? []) as Profile[]);
+        .in("id", ids);
+      setContactMeta(meta);
+      setSeenByPeer(seen);
+      setContacts(sortByLatest((profs ?? []) as Profile[], meta));
     }
     setLoadingContacts(false);
   }, [user]);
@@ -84,12 +112,57 @@ function MessagesInner() {
       .then(({ data }) => {
         if (data && data.id !== user.id) {
           setActive(data as Profile);
+          markPeerSeen(data.id);
           setContacts((prev) =>
             prev.some((c) => c.id === data.id) ? prev : [data as Profile, ...prev],
           );
         }
       });
-  }, [toParam, user]);
+  }, [toParam, user, markPeerSeen]);
+
+  // Keep sender list sorted + unread dots fresh when messages arrive outside the active thread
+  useEffect(() => {
+    const supabase = getSupabaseBrowser();
+    if (!supabase || !user) return;
+
+    const channel = supabase
+      .channel(`dm-inbox:${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "messages",
+          filter: `recipient_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const msg = payload.new as DirectMessage;
+          const peerId = msg.sender_id;
+          setContactMeta((prev) => {
+            const next = {
+              ...prev,
+              [peerId]: { lastAt: msg.created_at, lastSenderId: peerId },
+            };
+            setContacts((list) => {
+              if (!list.some((c) => c.id === peerId)) {
+                void loadContacts();
+                return list;
+              }
+              return sortByLatest(list, next);
+            });
+            return next;
+          });
+          if (active?.id === peerId) {
+            markPeerSeen(peerId, msg.created_at);
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user, active?.id, loadContacts, markPeerSeen]);
 
   // Load thread + subscribe to live Realtime inserts
   useEffect(() => {
@@ -235,6 +308,15 @@ function MessagesInner() {
 
       if (previewToRevoke) URL.revokeObjectURL(previewToRevoke);
       if (data) {
+        markPeerSeen(active.id, data.created_at);
+        setContactMeta((prev) => {
+          const next = {
+            ...prev,
+            [active.id]: { lastAt: data.created_at, lastSenderId: user.id },
+          };
+          setContacts((list) => sortByLatest(list, next));
+          return next;
+        });
         setMessages((prev) => {
           const withoutTemp = prev.filter((m) => m.id !== tempId);
           return withoutTemp.some((m) => m.id === data.id)
@@ -317,7 +399,7 @@ function MessagesInner() {
             </div>
           </form>
 
-          <div className="flex-1 overflow-y-auto no-scrollbar">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar">
             {loadingContacts ? (
               <div className="flex items-center justify-center py-8 text-neutral-500">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -327,19 +409,51 @@ function MessagesInner() {
                 Search a ghost name to start a chat.
               </p>
             ) : (
-              contacts.map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => setActive(c)}
-                  className={cn(
-                    "w-full flex items-center gap-2.5 px-3 py-2.5 text-left transition hover:bg-neutral-950 cursor-pointer",
-                    active?.id === c.id && "bg-neutral-900",
-                  )}
-                >
-                  <Avatar src={c.avatar_url} alt={c.ghost_name} size="sm" />
-                  <span className="text-sm font-medium truncate">@{c.ghost_name}</span>
-                </button>
-              ))
+              contacts.map((c) => {
+                const meta = contactMeta[c.id];
+                const isActive = active?.id === c.id;
+                const isUnread = Boolean(
+                  meta &&
+                    meta.lastSenderId !== user.id &&
+                    !isActive &&
+                    (!seenByPeer[c.id] || meta.lastAt > seenByPeer[c.id]),
+                );
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => {
+                      setActive(c);
+                      setRevealedId(null);
+                      markPeerSeen(c.id);
+                    }}
+                    className={cn(
+                      "w-full flex items-center gap-2.5 px-3 py-2.5 text-left transition hover:bg-neutral-950 cursor-pointer",
+                      isActive && "bg-neutral-900",
+                      isUnread && "bg-neutral-900/70",
+                    )}
+                  >
+                    <Avatar src={c.avatar_url} alt={c.ghost_name} size="sm" />
+                    <span
+                      className={cn(
+                        "flex-1 text-sm truncate",
+                        isUnread
+                          ? "font-semibold text-white"
+                          : isActive
+                            ? "font-medium text-white"
+                            : "font-normal text-neutral-400",
+                      )}
+                    >
+                      @{c.ghost_name}
+                    </span>
+                    {isUnread && (
+                      <span
+                        className="h-2 w-2 rounded-full bg-rose-500 shrink-0"
+                        aria-label="Unread message"
+                      />
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         </aside>
@@ -357,7 +471,7 @@ function MessagesInner() {
             </div>
           ) : (
             <>
-              <div className="flex-1 overflow-y-auto no-scrollbar p-4 space-y-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar p-4 space-y-2.5">
                 {loadingThread ? (
                   <div className="flex items-center justify-center py-10 text-neutral-500">
                     <Loader2 className="h-5 w-5 animate-spin" />
@@ -369,64 +483,85 @@ function MessagesInner() {
                 ) : (
                   messages.map((m, idx) => {
                     const mine = m.sender_id === user.id;
+                    const isLatest = idx === messages.length - 1;
                     const isLatestMine =
                       mine &&
                       !messages.slice(idx + 1).some((next) => next.sender_id === user.id);
                     const status = m.status ?? (isLatestMine ? "sent" : undefined);
+                    const showStatus =
+                      mine && (isLatestMine || status === "sending" || status === "failed");
+                    const showTime = isLatest || revealedId === m.id;
+                    const prev = messages[idx - 1];
+                    const showDivider =
+                      !prev ||
+                      new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() >=
+                        CHAT_GAP_MS;
 
                     return (
-                      <div
-                        key={m.id}
-                        className={cn("flex flex-col", mine ? "items-end" : "items-start")}
-                      >
-                        {m.image_url && (
-                          <button
-                            type="button"
-                            onClick={() => setLightboxSrc(m.image_url)}
-                            className="mb-1 overflow-hidden rounded-2xl border border-neutral-800 max-w-[75%] cursor-zoom-in"
-                          >
-                            <img
-                              src={m.image_url}
-                              alt="Shared photo"
-                              loading="lazy"
-                              className={cn(
-                                "max-h-64 w-auto object-cover",
-                                m.status === "sending" && "opacity-70",
-                              )}
-                            />
-                          </button>
-                        )}
-                        {m.body && (
-                          <div
-                            className={cn(
-                              "max-w-[78%] rounded-2xl px-3.5 py-2 text-sm break-words",
-                              mine
-                                ? m.status === "failed"
-                                  ? "bg-red-950/70 border border-red-500/40 text-red-100"
-                                  : "bg-white text-black"
-                                : "border border-neutral-800 bg-neutral-950 text-neutral-100",
-                            )}
-                          >
-                            {m.body}
+                      <div key={m.id}>
+                        {showDivider && (
+                          <div className="my-4 text-center text-[11px] font-medium text-neutral-500">
+                            {formatChatDivider(m.created_at)}
                           </div>
                         )}
-                        <div className="mt-1 px-1 flex items-center gap-1 text-[10px] text-neutral-600">
-                          <span>{formatRelativeTime(m.created_at)}</span>
-                          {mine && (isLatestMine || status === "sending" || status === "failed") && (
-                            <>
-                              {status === "sending" && (
-                                <Clock className="h-3 w-3 text-neutral-500" aria-label="Sending" />
+                        <div
+                          className={cn("flex flex-col", mine ? "items-end" : "items-start")}
+                        >
+                          {m.image_url && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxSrc(m.image_url)}
+                              className="mb-1 overflow-hidden rounded-2xl border border-neutral-800 max-w-[75%] cursor-zoom-in"
+                            >
+                              <img
+                                src={m.image_url}
+                                alt="Shared photo"
+                                loading="lazy"
+                                className={cn(
+                                  "max-h-64 w-auto object-cover",
+                                  m.status === "sending" && "opacity-70",
+                                )}
+                              />
+                            </button>
+                          )}
+                          {m.body && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedId((cur) => (cur === m.id ? null : m.id))
+                              }
+                              className={cn(
+                                "max-w-[78%] rounded-2xl px-3.5 py-2 text-left text-sm break-words cursor-pointer",
+                                mine
+                                  ? m.status === "failed"
+                                    ? "bg-red-950/70 border border-red-500/40 text-red-100"
+                                    : "bg-white text-black"
+                                  : "border border-neutral-800 bg-neutral-950 text-neutral-100",
                               )}
-                              {status === "sent" && (
-                                <Check className="h-3 w-3 text-neutral-400" aria-label="Sent" />
+                            >
+                              {m.body}
+                            </button>
+                          )}
+                          {(showTime || showStatus) && (
+                            <div className="mt-1 px-1 flex items-center gap-1 text-[10px] text-neutral-600">
+                              {showTime && <span>{formatRelativeTime(m.created_at)}</span>}
+                              {showStatus && (
+                                <>
+                                  {status === "sending" && (
+                                    <Clock className="h-3 w-3 text-neutral-500" aria-label="Sending" />
+                                  )}
+                                  {status === "sent" && (
+                                    <Check className="h-3 w-3 text-neutral-400" aria-label="Sent" />
+                                  )}
+                                  {status === "failed" && (
+                                    <span className="flex items-center gap-0.5 text-red-400">
+                                      <AlertCircle className="h-3 w-3" aria-label="Failed" />
+                                      Failed
+                                    </span>
+                                  )}
+                                </>
                               )}
-                              {status === "failed" && (
-                                <span className="flex items-center gap-0.5 text-red-400">
-                                  <AlertCircle className="h-3 w-3" aria-label="Failed" />
-                                  Failed
-                                </span>
-                              )}
-                            </>
+                            </div>
                           )}
                         </div>
                       </div>
