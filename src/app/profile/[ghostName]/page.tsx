@@ -311,7 +311,7 @@ export default function ProfilePage() {
       const path = `${user.id}/avatar-${Date.now()}.${compressed.ext}`;
       const { error } = await supabase.storage
         .from("media")
-        .upload(path, compressed.blob, { contentType: compressed.contentType });
+        .upload(path, compressed.blob, { contentType: compressed.contentType, cacheControl: "31536000" });
       if (error) throw error;
 
       const avatarUrl = supabase.storage.from("media").getPublicUrl(path).data.publicUrl;
@@ -342,7 +342,7 @@ export default function ProfilePage() {
       const path = `${user.id}/banner-${Date.now()}.${compressed.ext}`;
       const { error } = await supabase.storage
         .from("media")
-        .upload(path, compressed.blob, { contentType: compressed.contentType });
+        .upload(path, compressed.blob, { contentType: compressed.contentType, cacheControl: "31536000" });
       if (error) throw error;
 
       const bannerUrl = supabase.storage.from("media").getPublicUrl(path).data.publicUrl;

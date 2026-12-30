@@ -16,11 +16,20 @@ const geistMono = Geist_Mono({
 
 export const viewport: Viewport = {
   interactiveWidget: "resizes-content",
+  themeColor: "#0f1115",
 };
 
 export const metadata: Metadata = {
   title: "GhostPost — Say it under a mask",
   description: "A minimalist pseudonymous social feed with optional anonymous posting, photo uploads, replies, follows, and live DMs.",
+  appleWebApp: {
+    capable: true,
+    title: "GhostPost",
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    apple: "/icon-192.png",
+  },
 };
 
 export default function RootLayout({

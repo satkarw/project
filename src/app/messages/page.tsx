@@ -40,7 +40,7 @@ function MessagesInner() {
   const [sending, setSending] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   // shortcut: per-device read state in localStorage; move to a messages.read_at column for cross-device sync.
   const markPeerSeen = useCallback(
@@ -177,9 +177,9 @@ function MessagesInner() {
         .or(
           `and(sender_id.eq.${user.id},recipient_id.eq.${active.id}),and(sender_id.eq.${active.id},recipient_id.eq.${user.id})`,
         )
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(100);
-      setMessages((data ?? []) as DirectMessage[]);
+      setMessages(((data ?? []) as DirectMessage[]).reverse());
       setLoadingThread(false);
     };
     const t = setTimeout(() => void loadThread(), 0);
@@ -208,8 +208,11 @@ function MessagesInner() {
     };
   }, [user, active, markDmsSeen]);
 
+  // Snap back to bottom (scrollTop = 0 in flex-col-reverse) when new messages arrive
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = scrollRef.current;
+    if (!el || loadingThread) return;
+    el.scrollTo({ top: 0, behavior: "smooth" });
   }, [messages.length, loadingThread]);
 
   const clearImage = () => {
@@ -286,7 +289,7 @@ function MessagesInner() {
         const path = `${user.id}/dm-${crypto.randomUUID()}.${compressed.ext}`;
         const { error: uploadErr } = await supabase.storage
           .from("media")
-          .upload(path, compressed.blob, { contentType: compressed.contentType });
+          .upload(path, compressed.blob, { contentType: compressed.contentType, cacheControl: "31536000" });
         if (uploadErr) throw uploadErr;
         imageUrl = supabase.storage.from("media").getPublicUrl(path).data.publicUrl;
       }
@@ -460,6 +463,7 @@ function MessagesInner() {
 
         {/* Conversation pane */}
         <section
+          data-chat-open={active ? "true" : undefined}
           className={cn(
             "flex-1 flex-col min-w-0 min-h-0",
             active ? "flex" : "hidden sm:flex",
@@ -471,7 +475,12 @@ function MessagesInner() {
             </div>
           ) : (
             <>
-              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar p-4 space-y-2.5">
+              {/* flex-col-reverse anchors scroll to the latest message on first paint with zero JS flash */}
+              <div
+                ref={scrollRef}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar p-4 flex flex-col-reverse"
+              >
+                <div className="space-y-2.5">
                 {loadingThread ? (
                   <div className="flex items-center justify-center py-10 text-neutral-500">
                     <Loader2 className="h-5 w-5 animate-spin" />
@@ -568,7 +577,7 @@ function MessagesInner() {
                     );
                   })
                 )}
-                <div ref={bottomRef} />
+                </div>
               </div>
 
               {preview && (
@@ -608,6 +617,9 @@ function MessagesInner() {
                   <ImagePlus className="h-4 w-4" />
                 </button>
                 <input
+                  type="text"
+                  autoComplete="off"
+                  enterKeyHint="send"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   maxLength={1000}

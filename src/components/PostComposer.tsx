@@ -131,7 +131,7 @@ export function PostComposer({
         const path = `${user.id}/${crypto.randomUUID()}.${compressed.ext}`;
         const { error: uploadErr } = await supabase.storage
           .from("media")
-          .upload(path, compressed.blob, { contentType: compressed.contentType });
+          .upload(path, compressed.blob, { contentType: compressed.contentType, cacheControl: "31536000" });
         if (uploadErr) throw uploadErr;
         imageUrl = supabase.storage.from("media").getPublicUrl(path).data.publicUrl;
       }

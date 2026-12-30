@@ -63,7 +63,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       className={cn(
-        "bg-black text-neutral-100 flex justify-center",
+        "group/shell bg-black text-neutral-100 flex justify-center",
         isMessages ? "fixed inset-0 overflow-hidden overscroll-none" : "min-h-dvh",
       )}
     >
@@ -131,7 +131,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main
           className={cn(
             "flex-1 min-w-0 border-x border-neutral-800",
-            isMessages ? "h-full flex flex-col overflow-hidden pb-14 md:pb-0" : "pb-20 md:pb-8",
+            isMessages
+              ? "h-full flex flex-col overflow-hidden pb-14 md:pb-0 group-has-[[data-chat-open]]/shell:max-sm:pb-0"
+              : "pb-20 md:pb-8",
           )}
         >
           {!configured && (
@@ -147,7 +149,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Mobile bottom navigation */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-neutral-800 bg-black/95 backdrop-blur flex justify-around items-center">
+      <nav className="md:hidden group-has-[[data-chat-open]]/shell:max-sm:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-neutral-800 bg-black/95 backdrop-blur flex justify-around items-center">
         {navItems.map(({ href, label, icon: Icon, active, dot }) => (
           <Link
             key={label}
