@@ -179,7 +179,7 @@ export default function HomePage() {
             </button>
           )}
         </div>
-        <div className="grid grid-cols-3 text-sm">
+        <div className="grid grid-cols-3 text-xs sm:text-sm">
           {(
             [
               ["for-you", "For You"],
@@ -199,19 +199,19 @@ export default function HomePage() {
                 setTab(key);
               }}
               className={cn(
-                "py-2.5 font-medium transition relative cursor-pointer flex items-center justify-center gap-1.5",
+                "py-2.5 px-1 min-w-0 font-medium transition relative cursor-pointer flex items-center justify-center gap-1",
                 tab === key ? "text-white" : "text-neutral-500 hover:text-neutral-300",
               )}
             >
-              <span>{label}</span>
+              <span className="truncate">{label}</span>
               {key === "community" && tab === "community" && (
                 <RefreshCw
                   aria-label="Refresh community feed"
-                  className={cn("h-3.5 w-3.5 text-neutral-400", extLoading && "animate-spin")}
+                  className={cn("h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 text-neutral-400", extLoading && "animate-spin")}
                 />
               )}
               {tab === key && (
-                <span className="absolute inset-x-6 sm:inset-x-10 bottom-0 h-0.5 rounded-full bg-white" />
+                <span className="absolute inset-x-4 sm:inset-x-10 bottom-0 h-0.5 rounded-full bg-white" />
               )}
             </button>
           ))}

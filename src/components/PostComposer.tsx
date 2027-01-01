@@ -299,8 +299,8 @@ export function PostComposer({
 
           {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
 
-          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-neutral-800/70">
-            <div className="flex items-center gap-1.5">
+          <div className="mt-3 flex items-center justify-between gap-2 pt-2 border-t border-neutral-800/70 min-w-0">
+            <div className="flex items-center gap-1 min-w-0">
               <input
                 ref={fileRef}
                 type="file"
@@ -312,7 +312,8 @@ export function PostComposer({
                 type="button"
                 onClick={() => (user ? fileRef.current?.click() : openAuthModal())}
                 title="Add photo"
-                className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-white transition cursor-pointer"
+                aria-label="Add photo"
+                className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-neutral-400 hover:bg-neutral-800 hover:text-white transition cursor-pointer"
               >
                 <ImagePlus className="h-4 w-4" />
                 <span className="hidden sm:inline">Photo</span>
@@ -322,16 +323,19 @@ export function PostComposer({
                 type="button"
                 onClick={() => setIsAnonymous((v) => !v)}
                 aria-pressed={isAnonymous}
+                aria-label="Toggle anonymous posting"
                 title="Hide your ghost name on this post"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs border transition cursor-pointer",
+                  "flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs border transition cursor-pointer",
                   isAnonymous
                     ? "border-neutral-500 bg-neutral-800 text-white"
                     : "border-transparent text-neutral-400 hover:bg-neutral-800 hover:text-white",
                 )}
               >
-                <Ghost className="h-4 w-4" />
-                <span>{isAnonymous ? "Anonymous ON" : "Anonymous"}</span>
+                <Ghost className="h-4 w-4 shrink-0" />
+                <span className="max-[380px]:hidden truncate">
+                  {isAnonymous ? "Anonymous ON" : "Anonymous"}
+                </span>
               </button>
             </div>
 

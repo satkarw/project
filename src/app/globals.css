@@ -23,11 +23,25 @@ body {
   background: var(--background);
   color: var(--foreground);
   color-scheme: dark;
+  overflow-x: clip;
+  max-width: 100%;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
 }
 
 html {
-  font-size: 17.5px;
-  scrollbar-gutter: stable;
+  font-size: 16px;
+}
+
+@media (min-width: 420px) {
+  html {
+    font-size: 17.5px;
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {

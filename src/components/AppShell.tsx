@@ -64,11 +64,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div
       className={cn(
-        "group/shell bg-black text-neutral-100 flex justify-center",
+        "group/shell bg-black text-neutral-100 flex justify-center w-full overflow-x-clip",
         isMessages ? "fixed inset-0 overflow-hidden overscroll-none" : "min-h-dvh",
       )}
     >
-      <div className={cn("w-full max-w-[1300px] xl:max-w-[1460px] flex", isMessages ? "h-full min-h-0 overflow-hidden" : "min-h-dvh")}>
+      <div className={cn("w-full max-w-[1300px] xl:max-w-[1460px] flex min-w-0", isMessages ? "h-full min-h-0 overflow-hidden" : "min-h-dvh")}>
         {/* Desktop left rail (shows labels on xl+ when space fits) */}
         <aside className="hidden md:flex flex-col items-center xl:items-stretch gap-3 w-16 xl:w-48 xl:pr-4 py-5 sticky top-0 h-dvh shrink-0">
           <Link
@@ -140,7 +140,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Main centered column */}
         <main
           className={cn(
-            "flex-1 min-w-0 border-x border-neutral-800",
+            "flex-1 min-w-0 overflow-x-clip border-x border-neutral-800",
             isMessages
               ? "h-full flex flex-col overflow-hidden pb-14 md:pb-0 group-has-[[data-chat-open]]/shell:max-sm:pb-0"
               : "pb-20 md:pb-8",
@@ -159,7 +159,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Mobile bottom navigation */}
-      <nav className="md:hidden group-has-[[data-chat-open]]/shell:max-sm:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-neutral-800 bg-black/95 backdrop-blur flex justify-around items-center">
+      <nav className="md:hidden group-has-[[data-chat-open]]/shell:max-sm:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-neutral-800 bg-black/95 backdrop-blur flex items-center w-full overflow-hidden">
         {navItems.map(({ href, label, icon: Icon, active, dot }) => (
           <Link
             key={label}
@@ -171,24 +171,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               }
             }}
             className={cn(
-              "relative flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg text-[11px]",
+              "relative flex flex-1 min-w-0 flex-col items-center gap-0.5 px-1 py-1 rounded-lg text-[10px] sm:text-[11px]",
               active ? "text-white" : "text-neutral-500",
             )}
           >
-            {label === "Profile" && profile ? (
-              <Avatar
-                src={profile.avatar_url}
-                alt={profile.ghost_name}
-                size="sm"
-                className={cn("h-5 w-5", active && "ring-1 ring-white")}
-              />
-            ) : (
-              <Icon className="h-5 w-5" />
-            )}
-            {dot && (
-              <span className="absolute right-2.5 top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-black" />
-            )}
-            {label}
+            <span className="relative">
+              {label === "Profile" && profile ? (
+                <Avatar
+                  src={profile.avatar_url}
+                  alt={profile.ghost_name}
+                  size="sm"
+                  className={cn("h-5 w-5", active && "ring-1 ring-white")}
+                />
+              ) : (
+                <Icon className="h-5 w-5" />
+              )}
+              {dot && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-black" />
+              )}
+            </span>
+            <span className="truncate max-w-full">{label}</span>
           </Link>
         ))}
       </nav>
