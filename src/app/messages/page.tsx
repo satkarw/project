@@ -22,6 +22,7 @@ import {
 import { useApp } from "@/components/AppProvider";
 import { Avatar } from "@/components/Avatar";
 import { ImageLightbox } from "@/components/ImageLightbox";
+import { LazyImage } from "@/components/LazyImage";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { ShareModal } from "@/components/ShareModal";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
@@ -35,6 +36,17 @@ type ContactMeta = { lastAt: string; lastSenderId: string };
 
 const CHAT_GAP_MS = 60 * 60 * 1000;
 const REACTION_EMOJIS = ["😭", "🤣", "😑", "😢", "❤️", "😙"] as const;
+const EMOJI_RE = /\p{Extended_Pictographic}/u;
+
+const isEmojiOnly = (text: string): boolean => {
+  const compact = text.replace(/\s+/g, "");
+  if (!compact) return false;
+  const segs =
+    typeof Intl !== "undefined" && "Segmenter" in Intl
+      ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(compact), (s) => s.segment)
+      : Array.from(compact);
+  return segs.length >= 1 && segs.length <= 4 && segs.every((g) => EMOJI_RE.test(g));
+};
 
 const sortByLatest = (list: Profile[], meta: Record<string, ContactMeta>) =>
   [...list].sort((a, b) => (meta[b.id]?.lastAt ?? "").localeCompare(meta[a.id]?.lastAt ?? ""));
@@ -887,6 +899,8 @@ function MessagesInner() {
                     const isFlashing = flashId === m.id;
                     const swipeDx = swipe?.id === m.id ? swipe.dx : 0;
                     const swipeRatio = Math.min(1, Math.abs(swipeDx) / SWIPE_TRIGGER);
+                    const bigEmoji = m.body ? isEmojiOnly(m.body) : false;
+                    const rxValues = Object.values(reactions[m.id] ?? {});
 
                     return (
                       <div key={m.id} id={`dm-msg-${m.id}`} className="relative overflow-x-clip">
@@ -960,74 +974,83 @@ function MessagesInner() {
                                 isFlashing && "ring-2 ring-white/60",
                               )}
                             >
-                              <img
+                              <LazyImage
                                 src={m.image_url}
                                 alt="Shared photo"
-                                loading="lazy"
                                 draggable={false}
                                 className={cn(
-                                  "max-h-64 w-auto object-cover pointer-events-none",
+                                  "min-h-32 min-w-40 max-h-64 w-auto object-cover pointer-events-none",
                                   m.status === "sending" && "opacity-70",
                                 )}
                               />
                             </button>
                           )}
                           {m.body && (
-                            <button
-                              type="button"
-                              onPointerDown={(e) => startHold(e, m, mine)}
-                              onPointerMove={moveHold}
-                              onPointerUp={() => endHold(m)}
-                              onPointerCancel={() => endHold(m)}
-                              onContextMenu={(e) => openContextMenu(e, m)}
-                              onClick={() => {
-                                if (holdFiredRef.current) {
-                                  holdFiredRef.current = false;
-                                  return;
-                                }
-                                setRevealedId((cur) => (cur === m.id ? null : m.id));
-                              }}
-                              style={{
-                                WebkitTouchCallout: "none",
-                                WebkitUserSelect: "none",
-                                touchAction: "pan-y",
-                              }}
-                              className={cn(
-                                "max-w-[78%] rounded-2xl px-3.5 py-2 text-left text-sm break-words cursor-pointer select-none transition-shadow",
-                                mine
-                                  ? m.status === "failed"
-                                    ? "bg-red-950/70 border border-red-500/40 text-red-100"
-                                    : "bg-white text-black"
-                                  : "border border-neutral-800 bg-neutral-950 text-neutral-100",
-                                isFlashing && "ring-2 ring-neutral-400",
-                              )}
-                            >
-                              {m.body}
-                            </button>
+                              <button
+                                type="button"
+                                onPointerDown={(e) => startHold(e, m, mine)}
+                                onPointerMove={moveHold}
+                                onPointerUp={() => endHold(m)}
+                                onPointerCancel={() => endHold(m)}
+                                onContextMenu={(e) => openContextMenu(e, m)}
+                                onClick={() => {
+                                  if (holdFiredRef.current) {
+                                    holdFiredRef.current = false;
+                                    return;
+                                  }
+                                  setRevealedId((cur) => (cur === m.id ? null : m.id));
+                                }}
+                                style={{
+                                  WebkitTouchCallout: "none",
+                                  WebkitUserSelect: "none",
+                                  touchAction: "pan-y",
+                                }}
+                                className={cn(
+                                  "max-w-[78%] cursor-pointer select-none transition-shadow",
+                                  bigEmoji
+                                    ? "px-1 py-0.5 text-4xl leading-tight bg-transparent text-left"
+                                    : cn(
+                                        "rounded-2xl px-3.5 py-2 text-left text-sm break-words",
+                                        mine
+                                          ? m.status === "failed"
+                                            ? "bg-red-950/70 border border-red-500/40 text-red-100"
+                                            : "bg-white text-black"
+                                          : "border border-neutral-800 bg-neutral-950 text-neutral-100",
+                                      ),
+                                  isFlashing && "rounded-2xl ring-2 ring-neutral-400",
+                                )}
+                              >
+                                {m.body}
+                              </button>
                           )}
-                          {(showTime || showStatus || Object.keys(reactions[m.id] ?? {}).length > 0) && (
-                            <div
-                              className={cn(
-                                "px-1 flex items-center gap-1.5 text-[10px] text-neutral-600",
-                                Object.keys(reactions[m.id] ?? {}).length > 0 ? "-mt-1.5 mb-0.5 relative z-10" : "mt-1",
-                                mine ? "flex-row-reverse" : "flex-row",
-                              )}
-                            >
-                              {Object.keys(reactions[m.id] ?? {}).length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const mineRx = reactions[m.id]?.[user.id];
-                                    if (mineRx) void toggleReaction(m, mineRx);
-                                  }}
-                                  className="flex items-center gap-0.5 rounded-full border border-neutral-800 bg-neutral-900 px-1.5 py-0.5 text-xs leading-none shadow-sm cursor-pointer"
-                                  aria-label="Message reactions"
-                                >
-                                  {Object.values(reactions[m.id]).map((emoji, i) => (
-                                    <span key={i}>{emoji}</span>
-                                  ))}
-                                </button>
-                              )}
+                          {(showTime || showStatus || rxValues.length > 0) && (
+                              <div
+                                className={cn(
+                                  "px-1 flex items-center gap-1.5 text-[10px] text-neutral-600",
+                                  rxValues.length > 0 ? "-mt-2 mb-0.5 relative z-10" : "mt-1",
+                                  mine ? "flex-row-reverse" : "flex-row",
+                                )}
+                              >
+                                {rxValues.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const mineRx = reactions[m.id]?.[user.id];
+                                      if (mineRx) void toggleReaction(m, mineRx);
+                                    }}
+                                    className={cn(
+                                      "flex items-center justify-center rounded-full border border-neutral-800 bg-neutral-900 shadow-sm cursor-pointer leading-none",
+                                      rxValues.length === 1 ? "h-6 w-6" : "h-6 gap-0.5 px-2",
+                                    )}
+                                    aria-label="Message reactions"
+                                  >
+                                    {rxValues.map((emoji, i) => (
+                                      <span key={i} className="text-[13px] leading-none flex items-center justify-center">
+                                        {emoji}
+                                      </span>
+                                    ))}
+                                  </button>
+                                )}
                               <div className="flex items-center gap-1">
                                 {showTime && <span>{formatRelativeTime(m.created_at)}</span>}
                                 {showStatus && (

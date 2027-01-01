@@ -19,6 +19,7 @@ import {
 import { SpotlightCard } from "./SpotlightCard";
 import { Avatar } from "./Avatar";
 import { ImageLightbox } from "./ImageLightbox";
+import { LazyImage } from "./LazyImage";
 import { PostText } from "./PostText";
 import { ShareModal } from "./ShareModal";
 import { useApp } from "./AppProvider";
@@ -389,13 +390,12 @@ export function PostCard({ post, onDeleted, disableLink, isPinned, onTogglePin }
                 <button
                   type="button"
                   onClick={() => setLightboxSrc(post.image_url)}
-                  className="mt-3 block w-full overflow-hidden rounded-xl border border-neutral-800 cursor-zoom-in"
+                  className="mt-3 flex w-full justify-center overflow-hidden rounded-xl border border-neutral-800 bg-neutral-950 cursor-zoom-in"
                 >
-                  <img
+                  <LazyImage
                     src={post.image_url}
                     alt="Post attachment"
-                    loading="lazy"
-                    className="max-h-[420px] w-full object-cover"
+                    className="max-h-[460px] w-auto max-w-full object-contain"
                   />
                 </button>
               )}
