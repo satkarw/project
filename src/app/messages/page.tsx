@@ -3,11 +3,27 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertCircle, ArrowLeft, Check, Clock, ImagePlus, Loader2, Search, Send, X } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Clock,
+  Copy,
+  CornerUpLeft,
+  Forward,
+  ImagePlus,
+  Loader2,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useApp } from "@/components/AppProvider";
 import { Avatar } from "@/components/Avatar";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
+import { ShareModal } from "@/components/ShareModal";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
 import { sendPushEvent } from "@/lib/push";
@@ -21,6 +37,31 @@ const CHAT_GAP_MS = 60 * 60 * 1000;
 
 const sortByLatest = (list: Profile[], meta: Record<string, ContactMeta>) =>
   [...list].sort((a, b) => (meta[b.id]?.lastAt ?? "").localeCompare(meta[a.id]?.lastAt ?? ""));
+
+const readCache = <T,>(key: string): T | null => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeCache = (key: string, value: unknown) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota / private-browsing storage errors
+  }
+};
+
+const cacheThread = (uid: string, peerId: string, list: LocalMessage[]) => {
+  const clean = list
+    .filter((m) => m.status !== "sending" && m.status !== "failed")
+    .slice(-100)
+    .map(({ status: _s, ...row }) => row);
+  writeCache(`gp_dm_thread_${uid}_${peerId}`, clean);
+};
 
 function MessagesInner() {
   const { user, openAuthModal, markDmsSeen, toast } = useApp();
@@ -41,8 +82,26 @@ function MessagesInner() {
   const [preview, setPreview] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [menuMsg, setMenuMsg] = useState<LocalMessage | null>(null);
+  const [replyingTo, setReplyingTo] = useState<LocalMessage | null>(null);
+  const [forwardingMsg, setForwardingMsg] = useState<LocalMessage | null>(null);
+  const [unsendingId, setUnsendingId] = useState<string | null>(null);
+  const [pressingId, setPressingId] = useState<string | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
+  const [swipe, setSwipe] = useState<{ id: string; dx: number } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdFiredRef = useRef(false);
+  const dragRef = useRef<{
+    id: string;
+    mine: boolean;
+    startX: number;
+    startY: number;
+    locked: boolean;
+    buzzed: boolean;
+  } | null>(null);
 
   // shortcut: per-device read state in localStorage; move to a messages.read_at column for cross-device sync.
   const markPeerSeen = useCallback(
@@ -59,6 +118,22 @@ function MessagesInner() {
     if (!supabase || !user) {
       setLoadingContacts(false);
       return;
+    }
+
+    // Hydrate instantly from cache, then revalidate silently in the background.
+    const cached = readCache<{ contacts: Profile[]; meta: Record<string, ContactMeta> }>(
+      `gp_dm_inbox_${user.id}`,
+    );
+    if (cached && cached.contacts.length > 0) {
+      const seenCached: Record<string, string> = {};
+      for (const c of cached.contacts) {
+        const stored = localStorage.getItem(`gp_seen_dm_${user.id}_${c.id}`);
+        if (stored) seenCached[c.id] = stored;
+      }
+      setContactMeta(cached.meta);
+      setSeenByPeer(seenCached);
+      setContacts(cached.contacts);
+      setLoadingContacts(false);
     }
 
     const { data: msgRows } = await supabase
@@ -85,9 +160,11 @@ function MessagesInner() {
         .from("profiles")
         .select("id, ghost_name, bio, avatar_url, created_at")
         .in("id", ids);
+      const sorted = sortByLatest((profs ?? []) as Profile[], meta);
       setContactMeta(meta);
       setSeenByPeer(seen);
-      setContacts(sortByLatest((profs ?? []) as Profile[], meta));
+      setContacts(sorted);
+      writeCache(`gp_dm_inbox_${user.id}`, { contacts: sorted, meta });
     }
     setLoadingContacts(false);
   }, [user]);
@@ -166,13 +243,20 @@ function MessagesInner() {
     };
   }, [user, active?.id, loadContacts, markPeerSeen]);
 
-  // Load thread + subscribe to live Realtime inserts
+  // Load thread (cache-first) + subscribe to live Realtime inserts/deletes
   useEffect(() => {
     const supabase = getSupabaseBrowser();
     if (!supabase || !user || !active) return;
 
     const loadThread = async () => {
-      setLoadingThread(true);
+      const cached = readCache<DirectMessage[]>(`gp_dm_thread_${user.id}_${active.id}`);
+      if (cached) {
+        setMessages(cached);
+        setLoadingThread(false);
+      } else {
+        setLoadingThread(true);
+      }
+
       const { data } = await supabase
         .from("messages")
         .select("*")
@@ -181,7 +265,11 @@ function MessagesInner() {
         )
         .order("created_at", { ascending: false })
         .limit(100);
-      setMessages(((data ?? []) as DirectMessage[]).reverse());
+      if (data) {
+        const rows = (data as DirectMessage[]).reverse();
+        setMessages(rows);
+        cacheThread(user.id, active.id, rows);
+      }
       setLoadingThread(false);
     };
     const t = setTimeout(() => void loadThread(), 0);
@@ -198,7 +286,28 @@ function MessagesInner() {
             (msg.sender_id === active.id && msg.recipient_id === user.id);
           if (belongs) {
             markDmsSeen();
-            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === msg.id)) return prev;
+              const next = [...prev, msg];
+              cacheThread(user.id, active.id, next);
+              return next;
+            });
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "messages" },
+        (payload) => {
+          const oldId = (payload.old as { id?: string } | null)?.id;
+          if (oldId) {
+            setMessages((prev) => {
+              const next = prev.filter((m) => m.id !== oldId);
+              cacheThread(user.id, active.id, next);
+              return next;
+            });
+            setMenuMsg((cur) => (cur?.id === oldId ? null : cur));
+            setReplyingTo((cur) => (cur?.id === oldId ? null : cur));
           }
         },
       )
@@ -258,6 +367,171 @@ function MessagesInner() {
     }
   };
 
+  const SWIPE_TRIGGER = 52;
+  const SWIPE_MAX = 72;
+
+  const cancelHold = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setPressingId(null);
+  };
+
+  const startHold = (e: React.PointerEvent, msg: LocalMessage, mine: boolean) => {
+    if (msg.status === "sending" || e.button !== 0) return;
+    cancelHold();
+    holdFiredRef.current = false;
+    dragRef.current = {
+      id: msg.id,
+      mine,
+      startX: e.clientX,
+      startY: e.clientY,
+      locked: false,
+      buzzed: false,
+    };
+    setPressingId(msg.id);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events
+    }
+    holdTimerRef.current = setTimeout(() => {
+      holdFiredRef.current = true;
+      dragRef.current = null;
+      setPressingId(null);
+      setSwipe(null);
+      setMenuMsg(msg);
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        navigator.vibrate?.(12);
+      }
+    }, 380);
+  };
+
+  const moveHold = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const rawDx = e.clientX - drag.startX;
+    const rawDy = e.clientY - drag.startY;
+
+    // Abort drag if scrolling vertically
+    if (!drag.locked && Math.abs(rawDy) > 10 && Math.abs(rawDy) > Math.abs(rawDx)) {
+      cancelHold();
+      dragRef.current = null;
+      setSwipe(null);
+      return;
+    }
+
+    // Incoming drags right (> 0); own message drags left (< 0)
+    const directional = drag.mine ? Math.min(0, rawDx) : Math.max(0, rawDx);
+    if (!drag.locked && Math.abs(directional) > 8) {
+      drag.locked = true;
+      cancelHold();
+      holdFiredRef.current = true;
+    }
+    if (drag.locked) {
+      const clamped = Math.max(-SWIPE_MAX, Math.min(SWIPE_MAX, directional));
+      setSwipe({ id: drag.id, dx: clamped });
+      if (!drag.buzzed && Math.abs(clamped) >= SWIPE_TRIGGER) {
+        drag.buzzed = true;
+        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+          navigator.vibrate?.(10);
+        }
+      }
+    }
+  };
+
+  const endHold = (msg: LocalMessage) => {
+    cancelHold();
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag && swipe?.id === msg.id && Math.abs(swipe.dx) >= SWIPE_TRIGGER) {
+      setReplyingTo(msg);
+      setTimeout(() => inputRef.current?.focus(), 0);
+    }
+    setSwipe(null);
+  };
+
+  const openContextMenu = (e: React.MouseEvent, msg: LocalMessage) => {
+    e.preventDefault();
+    if (msg.status === "sending") return;
+    cancelHold();
+    holdFiredRef.current = true;
+    setMenuMsg(msg);
+  };
+
+  const handleCopyMessage = async (msg: LocalMessage) => {
+    setMenuMsg(null);
+    if (!msg.body) return;
+    try {
+      await navigator.clipboard.writeText(msg.body);
+      toast("Message copied");
+    } catch {
+      toast("Could not copy message", "error");
+    }
+  };
+
+  const handleUnsend = async (msg: LocalMessage) => {
+    if (!user || msg.sender_id !== user.id || unsendingId) return;
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+
+    setUnsendingId(msg.id);
+    setMenuMsg(null);
+
+    const { error } = await supabase
+      .from("messages")
+      .delete()
+      .eq("id", msg.id)
+      .eq("sender_id", user.id);
+
+    if (error) {
+      setUnsendingId(null);
+      toast("Could not unsend message", "error");
+      return;
+    }
+
+    // Remove the storage object permanently if no other message (e.g. a forward) references it.
+    if (msg.image_url?.includes("/storage/v1/object/public/media/")) {
+      const storagePath = msg.image_url.split("/storage/v1/object/public/media/")[1];
+      if (storagePath) {
+        const { count } = await supabase
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("image_url", msg.image_url);
+        if ((count ?? 0) === 0) {
+          await supabase.storage.from("media").remove([storagePath]);
+        }
+      }
+    }
+
+    setMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msg.id);
+      if (active) cacheThread(user.id, active.id, next);
+      return next;
+    });
+    setReplyingTo((cur) => (cur?.id === msg.id ? null : cur));
+    setUnsendingId(null);
+    toast("Message unsent");
+  };
+
+  const jumpToMessage = (id: string) => {
+    const el = document.getElementById(`dm-msg-${id}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setFlashId(id);
+    setTimeout(() => setFlashId((cur) => (cur === id ? null : cur)), 900);
+  };
+
+  useEffect(() => {
+    if (!menuMsg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuMsg(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuMsg]);
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = draft.trim();
@@ -266,6 +540,7 @@ function MessagesInner() {
     if (!supabase) return;
 
     setSending(true);
+    const replyTarget = replyingTo;
     const tempId = `temp-${crypto.randomUUID()}`;
     const optimistic: LocalMessage = {
       id: tempId,
@@ -273,11 +548,13 @@ function MessagesInner() {
       recipient_id: active.id,
       body: text,
       image_url: preview,
+      reply_to_id: replyTarget?.id ?? null,
       created_at: new Date().toISOString(),
       status: "sending",
     };
     setMessages((prev) => [...prev, optimistic]);
     setDraft("");
+    setReplyingTo(null);
     const fileToUpload = file;
     const previewToRevoke = preview;
     setFile(null);
@@ -301,8 +578,12 @@ function MessagesInner() {
         recipient_id: string;
         body: string;
         image_url?: string;
+        reply_to_id?: string;
       } = { sender_id: user.id, recipient_id: active.id, body: text };
       if (imageUrl) payload.image_url = imageUrl;
+      if (replyTarget?.id && !replyTarget.id.startsWith("temp-")) {
+        payload.reply_to_id = replyTarget.id;
+      }
 
       const { data, error } = await supabase
         .from("messages")
@@ -325,9 +606,11 @@ function MessagesInner() {
         });
         setMessages((prev) => {
           const withoutTemp = prev.filter((m) => m.id !== tempId);
-          return withoutTemp.some((m) => m.id === data.id)
+          const next = withoutTemp.some((m) => m.id === data.id)
             ? withoutTemp
-            : [...withoutTemp, { ...(data as DirectMessage), status: "sent" }];
+            : [...withoutTemp, { ...(data as DirectMessage), status: "sent" as const }];
+          cacheThread(user.id, active.id, next);
+          return next;
         });
       }
     } catch (err) {
@@ -432,6 +715,8 @@ function MessagesInner() {
                     onClick={() => {
                       setActive(c);
                       setRevealedId(null);
+                      setMenuMsg(null);
+                      setReplyingTo(null);
                       markPeerSeen(c.id);
                     }}
                     className={cn(
@@ -510,29 +795,93 @@ function MessagesInner() {
                       !prev ||
                       new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() >=
                         CHAT_GAP_MS;
+                    const replied = m.reply_to_id
+                      ? messages.find((x) => x.id === m.reply_to_id)
+                      : undefined;
+                    const isPressing = pressingId === m.id;
+                    const isFlashing = flashId === m.id;
+                    const swipeDx = swipe?.id === m.id ? swipe.dx : 0;
+                    const swipeRatio = Math.min(1, Math.abs(swipeDx) / SWIPE_TRIGGER);
 
                     return (
-                      <div key={m.id}>
+                      <div key={m.id} id={`dm-msg-${m.id}`} className="relative overflow-x-clip">
+                        {swipeDx !== 0 && (
+                          <div
+                            aria-hidden="true"
+                            style={{
+                              opacity: swipeRatio,
+                              transform: `translateY(-50%) scale(${0.6 + 0.4 * swipeRatio})`,
+                            }}
+                            className={cn(
+                              "pointer-events-none absolute top-1/2 flex h-7 w-7 items-center justify-center rounded-full border border-neutral-700 bg-neutral-900 text-neutral-200",
+                              mine ? "right-1" : "left-1",
+                            )}
+                          >
+                            <CornerUpLeft className="h-3.5 w-3.5" />
+                          </div>
+                        )}
                         {showDivider && (
                           <div className="my-4 text-center text-[11px] font-medium text-neutral-500">
                             {formatChatDivider(m.created_at)}
                           </div>
                         )}
                         <div
-                          className={cn("flex flex-col", mine ? "items-end" : "items-start")}
+                          style={{
+                            transform: swipeDx ? `translateX(${swipeDx}px)` : undefined,
+                          }}
+                          className={cn(
+                            "flex flex-col",
+                            swipeDx === 0 && "transition-transform duration-150",
+                            mine ? "items-end" : "items-start",
+                            isPressing && swipeDx === 0 && "scale-[0.97]",
+                          )}
                         >
+                          {replied && (
+                            <button
+                              type="button"
+                              onClick={() => jumpToMessage(replied.id)}
+                              className={cn(
+                                "mb-1 max-w-[70%] flex items-center gap-1.5 border-neutral-600 px-2 py-0.5 text-[11px] text-neutral-400 hover:text-neutral-200 transition cursor-pointer select-none",
+                                mine ? "border-r-2 text-right" : "border-l-2 text-left",
+                              )}
+                            >
+                              <span className="truncate">
+                                {replied.body || (replied.image_url ? "Photo" : "Message")}
+                              </span>
+                            </button>
+                          )}
                           {m.image_url && (
                             <button
                               type="button"
-                              onClick={() => setLightboxSrc(m.image_url)}
-                              className="mb-1 overflow-hidden rounded-2xl border border-neutral-800 max-w-[75%] cursor-zoom-in"
+                              onPointerDown={(e) => startHold(e, m, mine)}
+                              onPointerMove={moveHold}
+                              onPointerUp={() => endHold(m)}
+                              onPointerCancel={() => endHold(m)}
+                              onContextMenu={(e) => openContextMenu(e, m)}
+                              onClick={() => {
+                                if (holdFiredRef.current) {
+                                  holdFiredRef.current = false;
+                                  return;
+                                }
+                                setLightboxSrc(m.image_url);
+                              }}
+                              style={{
+                                WebkitTouchCallout: "none",
+                                WebkitUserSelect: "none",
+                                touchAction: "pan-y",
+                              }}
+                              className={cn(
+                                "mb-1 overflow-hidden rounded-2xl border border-neutral-800 max-w-[75%] cursor-zoom-in select-none",
+                                isFlashing && "ring-2 ring-white/60",
+                              )}
                             >
                               <img
                                 src={m.image_url}
                                 alt="Shared photo"
                                 loading="lazy"
+                                draggable={false}
                                 className={cn(
-                                  "max-h-64 w-auto object-cover",
+                                  "max-h-64 w-auto object-cover pointer-events-none",
                                   m.status === "sending" && "opacity-70",
                                 )}
                               />
@@ -541,16 +890,31 @@ function MessagesInner() {
                           {m.body && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setRevealedId((cur) => (cur === m.id ? null : m.id))
-                              }
+                              onPointerDown={(e) => startHold(e, m, mine)}
+                              onPointerMove={moveHold}
+                              onPointerUp={() => endHold(m)}
+                              onPointerCancel={() => endHold(m)}
+                              onContextMenu={(e) => openContextMenu(e, m)}
+                              onClick={() => {
+                                if (holdFiredRef.current) {
+                                  holdFiredRef.current = false;
+                                  return;
+                                }
+                                setRevealedId((cur) => (cur === m.id ? null : m.id));
+                              }}
+                              style={{
+                                WebkitTouchCallout: "none",
+                                WebkitUserSelect: "none",
+                                touchAction: "pan-y",
+                              }}
                               className={cn(
-                                "max-w-[78%] rounded-2xl px-3.5 py-2 text-left text-sm break-words cursor-pointer",
+                                "max-w-[78%] rounded-2xl px-3.5 py-2 text-left text-sm break-words cursor-pointer select-none transition-shadow",
                                 mine
                                   ? m.status === "failed"
                                     ? "bg-red-950/70 border border-red-500/40 text-red-100"
                                     : "bg-white text-black"
                                   : "border border-neutral-800 bg-neutral-950 text-neutral-100",
+                                isFlashing && "ring-2 ring-neutral-400",
                               )}
                             >
                               {m.body}
@@ -584,6 +948,27 @@ function MessagesInner() {
                 )}
                 </div>
               </div>
+
+              {replyingTo && (
+                <div className="shrink-0 border-t border-neutral-900 bg-neutral-950 px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0 border-l-2 border-neutral-500 pl-2.5">
+                    <p className="text-[11px] font-medium text-neutral-400">
+                      Replying to {replyingTo.sender_id === user.id ? "yourself" : `@${active.ghost_name}`}
+                    </p>
+                    <p className="text-xs text-neutral-200 truncate">
+                      {replyingTo.body || (replyingTo.image_url ? "Photo" : "Message")}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    aria-label="Cancel reply"
+                    className="rounded-lg p-1 text-neutral-500 hover:bg-neutral-900 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
 
               {preview && (
                 <div className="shrink-0 border-t border-neutral-900 bg-neutral-950/60 px-3 pt-2.5">
@@ -622,6 +1007,7 @@ function MessagesInner() {
                   <ImagePlus className="h-4 w-4" />
                 </button>
                 <input
+                  ref={inputRef}
                   type="text"
                   autoComplete="off"
                   enterKeyHint="send"
@@ -650,6 +1036,92 @@ function MessagesInner() {
       </div>
 
       <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+
+      {/* Long-press / right-click message action sheet */}
+      <AnimatePresence>
+        {menuMsg && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setMenuMsg(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Message options"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+          >
+            <motion.div
+              initial={{ y: 20, opacity: 0, scale: 0.98 }}
+              animate={{ y: 0, opacity: 1, scale: 1 }}
+              exit={{ y: 12, opacity: 0, scale: 0.98 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-xs rounded-t-2xl sm:rounded-2xl border border-neutral-800 bg-neutral-950 overflow-hidden shadow-2xl"
+            >
+              {(menuMsg.body || menuMsg.image_url) && (
+                <div className="border-b border-neutral-800/80 px-4 py-2.5 text-xs text-neutral-400 truncate">
+                  {menuMsg.body || "Photo"}
+                </div>
+              )}
+              <div className="divide-y divide-neutral-900">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplyingTo(menuMsg);
+                    setMenuMsg(null);
+                    setTimeout(() => inputRef.current?.focus(), 0);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-3 text-sm text-neutral-100 hover:bg-neutral-900 transition cursor-pointer"
+                >
+                  <CornerUpLeft className="h-4 w-4 text-neutral-400" />
+                  Reply
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForwardingMsg(menuMsg);
+                    setMenuMsg(null);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-3 text-sm text-neutral-100 hover:bg-neutral-900 transition cursor-pointer"
+                >
+                  <Forward className="h-4 w-4 text-neutral-400" />
+                  Forward
+                </button>
+                {menuMsg.body && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMessage(menuMsg)}
+                    className="w-full flex items-center gap-3 px-4 py-3 text-sm text-neutral-100 hover:bg-neutral-900 transition cursor-pointer"
+                  >
+                    <Copy className="h-4 w-4 text-neutral-400" />
+                    Copy
+                  </button>
+                )}
+                {menuMsg.sender_id === user.id && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUnsend(menuMsg)}
+                    className="w-full flex items-center gap-3 px-4 py-3 text-sm text-red-400 hover:bg-red-950/30 transition cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Unsend
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <ShareModal
+        open={Boolean(forwardingMsg)}
+        forwardMessage={
+          forwardingMsg
+            ? { body: forwardingMsg.body, imageUrl: forwardingMsg.image_url }
+            : undefined
+        }
+        onClose={() => setForwardingMsg(null)}
+      />
     </div>
   );
 }

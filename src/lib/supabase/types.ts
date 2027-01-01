@@ -34,6 +34,7 @@ export interface DirectMessage {
   recipient_id: string;
   body: string;
   image_url: string | null;
+  reply_to_id?: string | null;
   created_at: string;
 }
 

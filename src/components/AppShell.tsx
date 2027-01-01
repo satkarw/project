@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Bell, Ghost, Home, LogIn, MessageCircle, Search, User } from "lucide-react";
 import { useApp } from "./AppProvider";
+import { Avatar } from "./Avatar";
 import { RightSidebar } from "./RightSidebar";
 import { cn } from "@/lib/utils";
 
@@ -104,7 +105,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <span className="relative shrink-0">
-                  <Icon className="h-5 w-5" />
+                  {label === "Profile" && profile ? (
+                    <Avatar
+                      src={profile.avatar_url}
+                      alt={profile.ghost_name}
+                      size="sm"
+                      className={cn("h-5 w-5", active && "ring-1 ring-white")}
+                    />
+                  ) : (
+                    <Icon className="h-5 w-5" />
+                  )}
                   {dot && (
                     <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-black" />
                   )}
@@ -165,7 +175,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               active ? "text-white" : "text-neutral-500",
             )}
           >
-            <Icon className="h-5 w-5" />
+            {label === "Profile" && profile ? (
+              <Avatar
+                src={profile.avatar_url}
+                alt={profile.ghost_name}
+                size="sm"
+                className={cn("h-5 w-5", active && "ring-1 ring-white")}
+              />
+            ) : (
+              <Icon className="h-5 w-5" />
+            )}
             {dot && (
               <span className="absolute right-2.5 top-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-black" />
             )}

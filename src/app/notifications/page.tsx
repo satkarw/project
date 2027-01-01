@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AtSign, CheckCheck, Heart, MessageSquare, Repeat2, UserPlus } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { Avatar } from "@/components/Avatar";
 import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import type { AppNotification } from "@/lib/supabase/types";
@@ -18,12 +19,30 @@ const icons = {
 };
 
 const labels = {
-  like: "liked your post",
-  reply: "replied to your post",
-  follow: "followed you",
-  repost: "reposted your post",
-  mention: "mentioned you in a post",
+  like: "liked your post.",
+  reply: "replied to your post.",
+  follow: "followed you.",
+  repost: "reposted your post.",
+  mention: "mentioned you in a post.",
 };
+
+function getDateGroup(iso: string, now = new Date()): string {
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(new Date(iso))) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days} days ago`;
+  if (days < 30) {
+    const weeks = Math.floor(days / 7);
+    return weeks === 1 ? "1 week ago" : `${weeks} weeks ago`;
+  }
+  if (days < 365) {
+    const months = Math.floor(days / 30);
+    return months === 1 ? "1 month ago" : `${months} months ago`;
+  }
+  const years = Math.floor(days / 365);
+  return years === 1 ? "1 year ago" : `${years} years ago`;
+}
 
 export default function NotificationsPage() {
   const { user, openAuthModal, markNotifsSeen, toast } = useApp();
@@ -138,13 +157,13 @@ export default function NotificationsPage() {
         </div>
       </header>
 
-      <div className="divide-y divide-neutral-900">
+      <div>
         {loading ? (
           <p className="p-8 text-center text-sm text-neutral-500">Loading...</p>
         ) : items.length === 0 ? (
           <p className="p-10 text-center text-sm text-neutral-500">No notifications yet.</p>
         ) : (
-          items.map((n) => {
+          items.map((n, idx) => {
             if (n.type === "message") return null;
             const Icon = icons[n.type];
             const actorName = n.actor?.ghost_name ?? "Someone";
@@ -154,38 +173,55 @@ export default function NotificationsPage() {
                 : n.post_id
                   ? `/post/${n.post_id}`
                   : "/";
+            const group = getDateGroup(n.created_at);
+            const prevGroup = idx > 0 ? getDateGroup(items[idx - 1].created_at) : null;
+            const showGroup = group !== prevGroup;
 
             return (
-              <Link
-                key={n.id}
-                href={href}
-                onClick={() => void markOneRead(n.id, n.read)}
-                className={cn(
-                  "flex items-center gap-3 px-4 py-3.5 text-sm transition hover:bg-neutral-900/70",
-                  n.read ? "bg-black text-neutral-500" : "bg-neutral-900/60 text-neutral-100",
+              <div key={n.id}>
+                {showGroup && (
+                  <div className="px-4 py-2 text-xs font-medium text-neutral-500 bg-black border-b border-neutral-900">
+                    {group}
+                  </div>
                 )}
-              >
-                <Icon
+                <Link
+                  href={href}
+                  onClick={() => void markOneRead(n.id, n.read)}
                   className={cn(
-                    "h-4 w-4 shrink-0",
-                    n.read ? "text-neutral-600" : "text-white",
+                    "flex items-center gap-3 px-4 py-3 text-sm border-b border-neutral-900 transition hover:bg-neutral-900/70",
+                    n.read ? "bg-black text-neutral-500" : "bg-neutral-900/50 text-neutral-100",
                   )}
-                />
-                <div className="flex-1 min-w-0">
-                  <span className={cn("font-semibold", n.read ? "text-neutral-400" : "text-white")}>
-                    @{actorName}
-                  </span>{" "}
-                  <span className={n.read ? "text-neutral-600" : "text-neutral-300"}>
-                    {labels[n.type]}
-                  </span>
-                </div>
-                <span className="text-xs text-neutral-600 shrink-0">
-                  {formatRelativeTime(n.created_at)}
-                </span>
-                {!n.read && (
-                  <span className="h-2 w-2 rounded-full bg-white shrink-0" aria-label="Unread" />
-                )}
-              </Link>
+                >
+                  <Avatar
+                    src={n.actor?.avatar_url}
+                    alt={actorName}
+                    size="sm"
+                    className={cn(n.read && "opacity-75")}
+                  />
+                  <div className="flex-1 min-w-0 leading-snug">
+                    <span className={cn("font-semibold", n.read ? "text-neutral-400" : "text-white")}>
+                      @{actorName}
+                    </span>{" "}
+                    <span className={n.read ? "text-neutral-500" : "text-neutral-300"}>
+                      {labels[n.type]}
+                    </span>{" "}
+                    <span className="text-xs text-neutral-600">
+                      {formatRelativeTime(n.created_at)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!n.read && (
+                      <span className="h-2 w-2 rounded-full bg-white" aria-label="Unread" />
+                    )}
+                    <Icon
+                      className={cn(
+                        "h-4 w-4",
+                        n.read ? "text-neutral-600" : "text-neutral-200",
+                      )}
+                    />
+                  </div>
+                </Link>
+              </div>
             );
           })
         )}

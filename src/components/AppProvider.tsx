@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { User } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertCircle, CheckCircle2, Ghost, Info, X } from "lucide-react";
+import { AlertCircle, Check, Ghost, Info, X } from "lucide-react";
 import { getSupabaseBrowser, isSupabaseConfigured } from "@/lib/supabase/client";
 import { registerServiceWorker } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
@@ -297,14 +297,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               className={cn(
                 "pointer-events-auto flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-2xl backdrop-blur-md",
                 t.kind === "success" &&
-                  "border-emerald-500/30 bg-neutral-950/95 text-emerald-200",
+                  "border-neutral-700 bg-neutral-950/95 text-neutral-100",
                 t.kind === "error" &&
                   "border-red-500/30 bg-neutral-950/95 text-red-200",
                 t.kind === "info" &&
                   "border-neutral-700 bg-neutral-950/95 text-neutral-200",
               )}
             >
-              {t.kind === "success" && <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />}
+              {t.kind === "success" && (
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500">
+                  <Check className="h-2.5 w-2.5 text-white" strokeWidth={3.5} />
+                </span>
+              )}
               {t.kind === "error" && <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />}
               {t.kind === "info" && <Info className="h-4 w-4 text-neutral-400 shrink-0" />}
               <span>{t.message}</span>

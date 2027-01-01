@@ -11,12 +11,19 @@ import type { Profile } from "@/lib/supabase/types";
 
 interface ShareModalProps {
   open: boolean;
-  postId: string;
-  postPreview: string;
+  postId?: string;
+  postPreview?: string;
+  forwardMessage?: { body: string; imageUrl?: string | null };
   onClose: () => void;
 }
 
-export function ShareModal({ open, postId, postPreview, onClose }: ShareModalProps) {
+export function ShareModal({
+  open,
+  postId = "",
+  postPreview = "",
+  forwardMessage,
+  onClose,
+}: ShareModalProps) {
   const { user, openAuthModal, toast } = useApp();
   const [contacts, setContacts] = useState<Profile[]>([]);
   const [search, setSearch] = useState("");
@@ -25,6 +32,7 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
   const [sendingTo, setSendingTo] = useState<string | null>(null);
   const [sentTo, setSentTo] = useState<Set<string>>(new Set());
 
+  const isForward = Boolean(forwardMessage);
   const shareUrl =
     typeof window === "undefined" ? `/post/${postId}` : `${window.location.origin}/post/${postId}`;
 
@@ -87,25 +95,41 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
     if (!supabase) return;
 
     setSendingTo(target.id);
-    const body = note.trim() ? `${note.trim()}\n${shareUrl}` : shareUrl;
+    const payload: {
+      sender_id: string;
+      recipient_id: string;
+      body: string;
+      image_url?: string;
+    } = isForward && forwardMessage
+      ? {
+          sender_id: user.id,
+          recipient_id: target.id,
+          body: note.trim()
+            ? forwardMessage.body
+              ? `${note.trim()}\n${forwardMessage.body}`
+              : note.trim()
+            : forwardMessage.body,
+          ...(forwardMessage.imageUrl ? { image_url: forwardMessage.imageUrl } : {}),
+        }
+      : {
+          sender_id: user.id,
+          recipient_id: target.id,
+          body: note.trim() ? `${note.trim()}\n${shareUrl}` : shareUrl,
+        };
     const { data, error } = await supabase
       .from("messages")
-      .insert({
-        sender_id: user.id,
-        recipient_id: target.id,
-        body,
-      })
+      .insert(payload)
       .select("id")
       .single();
     setSendingTo(null);
 
     if (error) {
-      toast("Could not send post", "error");
+      toast(isForward ? "Could not forward message" : "Could not send post", "error");
       return;
     }
     if (data?.id) sendPushEvent("message", data.id);
     setSentTo((prev) => new Set(prev).add(target.id));
-    toast(`Sent to @${target.ghost_name}`);
+    toast(isForward ? `Forwarded to @${target.ghost_name}` : `Sent to @${target.ghost_name}`);
   };
 
   const handleCopy = async () => {
@@ -155,7 +179,7 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
           >
             {/* Header */}
             <div className="flex items-center justify-between border-b border-neutral-800 px-4 py-3">
-              <h2 className="font-semibold text-sm">Share post</h2>
+              <h2 className="font-semibold text-sm">{isForward ? "Forward message" : "Share post"}</h2>
               <button
                 onClick={onClose}
                 aria-label="Close"
@@ -217,7 +241,7 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
                             disabled={busy || sent}
                             className={
                               sent
-                                ? "flex items-center gap-1 rounded-lg border border-neutral-700 px-3 py-1 text-xs text-emerald-400"
+                                ? "flex items-center gap-1.5 rounded-lg border border-neutral-800 px-3 py-1 text-xs text-neutral-200"
                                 : "flex items-center gap-1 rounded-lg bg-white px-3 py-1 text-xs font-semibold text-black hover:bg-neutral-200 disabled:opacity-50 cursor-pointer"
                             }
                           >
@@ -225,7 +249,9 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
                               <Loader2 className="h-3 w-3 animate-spin" />
                             ) : sent ? (
                               <>
-                                <Check className="h-3 w-3" />
+                                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-emerald-500">
+                                  <Check className="h-2.5 w-2.5 text-white" strokeWidth={3.5} />
+                                </span>
                                 Sent
                               </>
                             ) : (
@@ -240,23 +266,25 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
               </div>
             )}
 
-            {/* Action row */}
-            <div className="grid grid-cols-2 gap-2 border-t border-neutral-800 p-3 bg-black/50">
-              <button
-                onClick={() => void handleCopy()}
-                className="flex items-center justify-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 py-2.5 text-xs font-medium text-white hover:bg-neutral-900 transition cursor-pointer"
-              >
-                <Link2 className="h-4 w-4" />
-                Copy link
-              </button>
-              <button
-                onClick={() => void handleNativeShare()}
-                className="flex items-center justify-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 py-2.5 text-xs font-medium text-white hover:bg-neutral-900 transition cursor-pointer"
-              >
-                <Share2 className="h-4 w-4" />
-                Share via...
-              </button>
-            </div>
+            {/* Action row (post share only) */}
+            {!isForward && (
+              <div className="grid grid-cols-2 gap-2 border-t border-neutral-800 p-3 bg-black/50">
+                <button
+                  onClick={() => void handleCopy()}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 py-2.5 text-xs font-medium text-white hover:bg-neutral-900 transition cursor-pointer"
+                >
+                  <Link2 className="h-4 w-4" />
+                  Copy link
+                </button>
+                <button
+                  onClick={() => void handleNativeShare()}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-neutral-800 bg-neutral-950 py-2.5 text-xs font-medium text-white hover:bg-neutral-900 transition cursor-pointer"
+                >
+                  <Share2 className="h-4 w-4" />
+                  Share via...
+                </button>
+              </div>
+            )}
           </motion.div>
         </motion.div>
       )}

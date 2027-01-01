@@ -95,13 +95,13 @@ export function PushNotificationsControl() {
               ? "Add to Home Screen to enable push alerts"
               : "Get notified even when GhostPost is closed"
       }
+      aria-label={state === "on" ? "Push notifications on (click to turn off)" : undefined}
       className={cn(
-        "flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer disabled:opacity-60",
-        state === "on"
-          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-          : state === "denied"
-            ? "border-neutral-800 bg-neutral-950 text-neutral-500"
-            : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 hover:text-white",
+        "flex items-center justify-center gap-1.5 rounded-lg border py-1 text-xs font-medium transition cursor-pointer disabled:opacity-60",
+        state === "on" ? "px-2" : "px-2.5",
+        state === "denied"
+          ? "border-neutral-800 bg-neutral-950 text-neutral-500"
+          : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-neutral-500 hover:text-white",
       )}
     >
       {busy ? (
@@ -113,15 +113,15 @@ export function PushNotificationsControl() {
       ) : (
         <Bell className="h-3.5 w-3.5" />
       )}
-      <span>
-        {state === "on"
-          ? "Push on"
-          : state === "denied"
+      {state !== "on" && (
+        <span>
+          {state === "denied"
             ? "Blocked"
             : state === "ios-install"
               ? "Install for push"
               : "Enable push"}
-      </span>
+        </span>
+      )}
     </button>
   );
 }

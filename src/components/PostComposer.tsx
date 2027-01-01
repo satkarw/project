@@ -154,6 +154,7 @@ export function PostComposer({
       // Skip notifications when anonymous so authorship is never leaked.
       if (!isAnonymous && inserted) {
         const targetPostId = parentId ?? inserted.id;
+        let repliedToUserId: string | null = null;
         if (parentId) {
           const { data: parentPost } = await supabase
             .from("posts")
@@ -161,7 +162,8 @@ export function PostComposer({
             .eq("id", parentId)
             .maybeSingle();
           if (parentPost && parentPost.author_id !== user.id) {
-            const { data: replyNotif } = await supabase
+            repliedToUserId = parentPost.author_id;
+            const { data: replyNotif, error: replyErr } = await supabase
               .from("notifications")
               .insert({
                 user_id: parentPost.author_id,
@@ -171,22 +173,25 @@ export function PostComposer({
               })
               .select("id")
               .single();
+            if (replyErr) console.error("reply notification failed:", replyErr.message);
             if (replyNotif?.id) sendPushEvent("notification", replyNotif.id);
           }
         }
 
         const mentioned = extractMentions(trimmed);
         if (mentioned.length > 0) {
+          // Case-insensitive match because ghost_name preserves casing while extractMentions lowercases.
           const { data: mentionedProfs } = await supabase
             .from("profiles")
             .select("id")
-            .in("ghost_name", mentioned)
+            .or(mentioned.map((m) => `ghost_name.ilike.${m}`).join(","))
             .neq("id", user.id);
-          if (mentionedProfs && mentionedProfs.length > 0) {
-            const { data: mentionNotifs } = await supabase
+          const toNotify = (mentionedProfs ?? []).filter((p) => p.id !== repliedToUserId);
+          if (toNotify.length > 0) {
+            const { data: mentionNotifs, error: mentionErr } = await supabase
               .from("notifications")
               .insert(
-                mentionedProfs.map((p) => ({
+                toNotify.map((p) => ({
                   user_id: p.id,
                   actor_id: user.id,
                   type: "mention",
@@ -194,6 +199,7 @@ export function PostComposer({
                 })),
               )
               .select("id");
+            if (mentionErr) console.error("mention notification failed:", mentionErr.message);
             for (const n of mentionNotifs ?? []) {
               sendPushEvent("notification", n.id);
             }
@@ -344,10 +350,15 @@ export function PostComposer({
                 type="button"
                 onClick={handleSubmit}
                 disabled={submitting}
-                className="flex items-center gap-1.5 rounded-xl bg-white px-4 py-1.5 text-sm font-semibold text-black transition hover:bg-neutral-200 disabled:opacity-60 cursor-pointer"
+                aria-label={submitting ? (status ?? "Working...") : undefined}
+                className="relative inline-flex shrink-0 items-center justify-center rounded-xl bg-white px-4 py-1.5 text-sm font-semibold text-black transition hover:bg-neutral-200 disabled:opacity-60 cursor-pointer"
               >
-                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {submitting ? status ?? "Working..." : parentId ? "Reply" : "Post"}
+                <span className={cn(submitting && "invisible")}>
+                  {parentId ? "Reply" : "Post"}
+                </span>
+                {submitting && (
+                  <Loader2 className="absolute h-4 w-4 animate-spin" />
+                )}
               </button>
             </div>
           </div>
