@@ -35,7 +35,7 @@ export function PostText({ text, className }: PostTextProps) {
               key={idx}
               href={`/profile/${encodeURIComponent(handle)}`}
               onClick={(e) => e.stopPropagation()}
-              className="text-neutral-200 font-medium hover:text-white hover:underline"
+              className="rounded bg-neutral-800/90 px-1 py-0.5 text-white font-medium hover:bg-neutral-700 transition"
             >
               {part}
             </Link>

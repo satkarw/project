@@ -123,7 +123,7 @@ export async function POST(req: Request) {
     recipientId = msg.recipient_id;
     pushPayload = {
       kind: "message",
-      title: `@${senderName}`,
+      title: senderName,
       body: preview,
       icon: sender?.avatar_url || "/icon-192.png",
       badge: "/icon-192.png",
@@ -166,7 +166,7 @@ export async function POST(req: Request) {
     pushPayload = {
       kind: "notification",
       title: "GhostPost",
-      body: `@${actorName} ${label}`,
+      body: `${actorName} ${label}`,
       icon: actor?.avatar_url || "/icon-192.png",
       badge: "/icon-192.png",
       tag: `notif:${notif.id}`,

@@ -276,7 +276,7 @@ export function PostCard({ post, onDeleted, disableLink, isPinned, onTogglePin }
                       href={`/profile/${post.author_ghost_name}`}
                       className="font-semibold text-white hover:underline truncate"
                     >
-                      @{post.author_ghost_name}
+                      {post.author_ghost_name}
                     </Link>
                   )}
                   <span className="text-xs text-neutral-500 shrink-0">
@@ -525,7 +525,7 @@ export function PostCard({ post, onDeleted, disableLink, isPinned, onTogglePin }
                     >
                       <Avatar src={p.avatar_url} alt={p.ghost_name} size="sm" />
                       <span className="text-sm font-medium text-white truncate">
-                        @{p.ghost_name}
+                        {p.ghost_name}
                       </span>
                     </Link>
                   ))

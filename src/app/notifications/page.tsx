@@ -200,7 +200,7 @@ export default function NotificationsPage() {
                   />
                   <div className="flex-1 min-w-0 leading-snug">
                     <span className={cn("font-semibold", n.read ? "text-neutral-400" : "text-white")}>
-                      @{actorName}
+                      {actorName}
                     </span>{" "}
                     <span className={n.read ? "text-neutral-500" : "text-neutral-300"}>
                       {labels[n.type]}

@@ -129,7 +129,7 @@ export function ShareModal({
     }
     if (data?.id) sendPushEvent("message", data.id);
     setSentTo((prev) => new Set(prev).add(target.id));
-    toast(isForward ? `Forwarded to @${target.ghost_name}` : `Sent to @${target.ghost_name}`);
+    toast(isForward ? `Forwarded to ${target.ghost_name}` : `Sent to ${target.ghost_name}`);
   };
 
   const handleCopy = async () => {
@@ -197,7 +197,7 @@ export function ShareModal({
                   <input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Send to @ghost..."
+                    placeholder="Send to ghost..."
                     className="w-full bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-none"
                   />
                 </div>
@@ -234,7 +234,7 @@ export function ShareModal({
                         >
                           <Avatar src={c.avatar_url} alt={c.ghost_name} size="sm" />
                           <span className="flex-1 min-w-0 text-sm font-medium text-white truncate">
-                            @{c.ghost_name}
+                            {c.ghost_name}
                           </span>
                           <button
                             onClick={() => void handleSendToUser(c)}

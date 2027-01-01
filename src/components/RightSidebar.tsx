@@ -86,7 +86,7 @@ export function RightSidebar() {
         .select("id")
         .single();
       if (notif?.id) sendPushEvent("notification", notif.id);
-      toast(`Following @${target.ghost_name}`);
+      toast(`Following ${target.ghost_name}`);
     } else {
       await supabase
         .from("follows")
@@ -139,7 +139,7 @@ export function RightSidebar() {
                     href={`/profile/${p.ghost_name}`}
                     className="flex-1 min-w-0 text-sm font-medium text-white hover:underline truncate"
                   >
-                    @{p.ghost_name}
+                    {p.ghost_name}
                   </Link>
                   <button
                     onClick={() => void handleFollow(p)}

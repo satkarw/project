@@ -12,7 +12,7 @@ import type { User } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, Check, Ghost, Info, X } from "lucide-react";
 import { getSupabaseBrowser, isSupabaseConfigured } from "@/lib/supabase/client";
-import { registerServiceWorker } from "@/lib/push";
+import { isPushSupported, registerServiceWorker, subscribeToPush } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
 import { cn, validateGhostName } from "@/lib/utils";
 
@@ -164,6 +164,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const supabase = getSupabaseBrowser();
     if (!supabase || !user) return;
     void registerServiceWorker();
+    if (
+      isPushSupported() &&
+      Notification.permission === "default" &&
+      !sessionStorage.getItem("gp_push_auto_asked")
+    ) {
+      sessionStorage.setItem("gp_push_auto_asked", "1");
+      void subscribeToPush(user.id);
+    }
     const channel = supabase
       .channel(`badges:${user.id}`)
       .on(
@@ -241,7 +249,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       return;
     }
-    toast(`Welcome, @${ghostInput.trim()}!`);
+    toast(`Welcome, ${ghostInput.trim()}!`);
     setGhostInput("");
     await fetchProfile(user.id);
   };

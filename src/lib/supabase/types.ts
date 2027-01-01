@@ -38,6 +38,12 @@ export interface DirectMessage {
   created_at: string;
 }
 
+export interface MessageReaction {
+  message_id: string;
+  user_id: string;
+  emoji: string;
+}
+
 export interface AppNotification {
   id: string;
   user_id: string;

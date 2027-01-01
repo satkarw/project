@@ -105,7 +105,7 @@ function ExploreInner() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search posts, #hashtags, or @ghosts..."
+              placeholder="Search posts, #hashtags, or ghosts..."
               className="w-full bg-transparent text-sm text-white placeholder-neutral-500 focus:outline-none"
             />
             {query && (
@@ -190,7 +190,7 @@ function ExploreInner() {
               >
                 <Avatar src={g.avatar_url} alt={g.ghost_name} />
                 <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-sm text-white truncate">@{g.ghost_name}</p>
+                  <p className="font-semibold text-sm text-white truncate">{g.ghost_name}</p>
                   {g.bio && (
                     <p className="text-xs text-neutral-400 truncate mt-0.5">{g.bio}</p>
                   )}

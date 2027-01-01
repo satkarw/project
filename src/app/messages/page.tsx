@@ -27,13 +27,14 @@ import { ShareModal } from "@/components/ShareModal";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
 import { sendPushEvent } from "@/lib/push";
-import type { DirectMessage, Profile } from "@/lib/supabase/types";
+import type { DirectMessage, MessageReaction, Profile } from "@/lib/supabase/types";
 import { cn, formatChatDivider, formatRelativeTime } from "@/lib/utils";
 
 type LocalMessage = DirectMessage & { status?: "sending" | "sent" | "failed" };
 type ContactMeta = { lastAt: string; lastSenderId: string };
 
 const CHAT_GAP_MS = 60 * 60 * 1000;
+const REACTION_EMOJIS = ["😭", "🤣", "😑", "😢", "❤️", "😙"] as const;
 
 const sortByLatest = (list: Profile[], meta: Record<string, ContactMeta>) =>
   [...list].sort((a, b) => (meta[b.id]?.lastAt ?? "").localeCompare(meta[a.id]?.lastAt ?? ""));
@@ -76,6 +77,7 @@ function MessagesInner() {
   const [search, setSearch] = useState("");
   const [active, setActive] = useState<Profile | null>(null);
   const [messages, setMessages] = useState<LocalMessage[]>([]);
+  const [reactions, setReactions] = useState<Record<string, Record<string, string>>>({});
   const [loadingThread, setLoadingThread] = useState(false);
   const [draft, setDraft] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -269,6 +271,21 @@ function MessagesInner() {
         const rows = (data as DirectMessage[]).reverse();
         setMessages(rows);
         cacheThread(user.id, active.id, rows);
+        const ids = rows.map((r) => r.id);
+        if (ids.length > 0) {
+          const { data: rxRows } = await supabase
+            .from("message_reactions")
+            .select("message_id, user_id, emoji")
+            .in("message_id", ids);
+          const map: Record<string, Record<string, string>> = {};
+          for (const rx of (rxRows ?? []) as MessageReaction[]) {
+            if (!map[rx.message_id]) map[rx.message_id] = {};
+            map[rx.message_id][rx.user_id] = rx.emoji;
+          }
+          setReactions(map);
+        } else {
+          setReactions({});
+        }
       }
       setLoadingThread(false);
     };
@@ -308,6 +325,30 @@ function MessagesInner() {
             });
             setMenuMsg((cur) => (cur?.id === oldId ? null : cur));
             setReplyingTo((cur) => (cur?.id === oldId ? null : cur));
+          }
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "message_reactions" },
+        (payload) => {
+          if (payload.eventType === "DELETE") {
+            const oldRow = payload.old as Partial<MessageReaction> | null;
+            if (!oldRow?.message_id || !oldRow.user_id) return;
+            const { message_id, user_id } = oldRow;
+            setReactions((prev) => {
+              if (!prev[message_id]?.[user_id]) return prev;
+              const nextMsg = { ...prev[message_id] };
+              delete nextMsg[user_id];
+              return { ...prev, [message_id]: nextMsg };
+            });
+          } else {
+            const row = payload.new as MessageReaction;
+            if (!row?.message_id || !row.user_id || !row.emoji) return;
+            setReactions((prev) => ({
+              ...prev,
+              [row.message_id]: { ...prev[row.message_id], [row.user_id]: row.emoji },
+            }));
           }
         },
       )
@@ -458,6 +499,46 @@ function MessagesInner() {
     cancelHold();
     holdFiredRef.current = true;
     setMenuMsg(msg);
+  };
+
+  const toggleReaction = async (msg: LocalMessage, emoji: string) => {
+    if (!user || msg.status === "sending") return;
+    const supabase = getSupabaseBrowser();
+    if (!supabase) return;
+
+    setMenuMsg(null);
+    const current = reactions[msg.id]?.[user.id];
+    const removing = current === emoji;
+
+    // Optimistic update
+    setReactions((prev) => {
+      const nextMsg = { ...prev[msg.id] };
+      if (removing) delete nextMsg[user.id];
+      else nextMsg[user.id] = emoji;
+      return { ...prev, [msg.id]: nextMsg };
+    });
+
+    const { error } = removing
+      ? await supabase
+          .from("message_reactions")
+          .delete()
+          .eq("message_id", msg.id)
+          .eq("user_id", user.id)
+      : await supabase.from("message_reactions").upsert(
+          { message_id: msg.id, user_id: user.id, emoji },
+          { onConflict: "message_id,user_id" },
+        );
+
+    if (error) {
+      // Roll back on failure
+      setReactions((prev) => {
+        const nextMsg = { ...prev[msg.id] };
+        if (current) nextMsg[user.id] = current;
+        else delete nextMsg[user.id];
+        return { ...prev, [msg.id]: nextMsg };
+      });
+      toast("Could not react to message", "error");
+    }
   };
 
   const handleCopyMessage = async (msg: LocalMessage) => {
@@ -655,8 +736,12 @@ function MessagesInner() {
           )}
           <h1 className="font-semibold text-base sm:text-lg truncate">
             {active ? (
-              <Link href={`/profile/${active.ghost_name}`} className="hover:underline">
-                @{active.ghost_name}
+              <Link
+                href={`/profile/${active.ghost_name}`}
+                className="flex items-center gap-2 hover:underline min-w-0"
+              >
+                <Avatar src={active.avatar_url} alt={active.ghost_name} size="sm" className="h-7 w-7" />
+                <span className="truncate">{active.ghost_name}</span>
               </Link>
             ) : (
               "Messages"
@@ -684,7 +769,7 @@ function MessagesInner() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Find @ghost..."
+                placeholder="Find ghost..."
                 className="w-full bg-transparent text-xs text-white placeholder-neutral-500 focus:outline-none"
               />
             </div>
@@ -736,7 +821,7 @@ function MessagesInner() {
                             : "font-normal text-neutral-400",
                       )}
                     >
-                      @{c.ghost_name}
+                      {c.ghost_name}
                     </span>
                     {isUnread && (
                       <span
@@ -777,7 +862,7 @@ function MessagesInner() {
                   </div>
                 ) : messages.length === 0 ? (
                   <p className="text-center text-xs text-neutral-500 py-10">
-                    Say hi to @{active.ghost_name}.
+                    Say hi to {active.ghost_name}.
                   </p>
                 ) : (
                   messages.map((m, idx) => {
@@ -920,25 +1005,48 @@ function MessagesInner() {
                               {m.body}
                             </button>
                           )}
-                          {(showTime || showStatus) && (
-                            <div className="mt-1 px-1 flex items-center gap-1 text-[10px] text-neutral-600">
-                              {showTime && <span>{formatRelativeTime(m.created_at)}</span>}
-                              {showStatus && (
-                                <>
-                                  {status === "sending" && (
-                                    <Clock className="h-3 w-3 text-neutral-500" aria-label="Sending" />
-                                  )}
-                                  {status === "sent" && (
-                                    <Check className="h-3 w-3 text-neutral-400" aria-label="Sent" />
-                                  )}
-                                  {status === "failed" && (
-                                    <span className="flex items-center gap-0.5 text-red-400">
-                                      <AlertCircle className="h-3 w-3" aria-label="Failed" />
-                                      Failed
-                                    </span>
-                                  )}
-                                </>
+                          {(showTime || showStatus || Object.keys(reactions[m.id] ?? {}).length > 0) && (
+                            <div
+                              className={cn(
+                                "px-1 flex items-center gap-1.5 text-[10px] text-neutral-600",
+                                Object.keys(reactions[m.id] ?? {}).length > 0 ? "-mt-1.5 mb-0.5 relative z-10" : "mt-1",
+                                mine ? "flex-row-reverse" : "flex-row",
                               )}
+                            >
+                              {Object.keys(reactions[m.id] ?? {}).length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const mineRx = reactions[m.id]?.[user.id];
+                                    if (mineRx) void toggleReaction(m, mineRx);
+                                  }}
+                                  className="flex items-center gap-0.5 rounded-full border border-neutral-800 bg-neutral-900 px-1.5 py-0.5 text-xs leading-none shadow-sm cursor-pointer"
+                                  aria-label="Message reactions"
+                                >
+                                  {Object.values(reactions[m.id]).map((emoji, i) => (
+                                    <span key={i}>{emoji}</span>
+                                  ))}
+                                </button>
+                              )}
+                              <div className="flex items-center gap-1">
+                                {showTime && <span>{formatRelativeTime(m.created_at)}</span>}
+                                {showStatus && (
+                                  <>
+                                    {status === "sending" && (
+                                      <Clock className="h-3 w-3 text-neutral-500" aria-label="Sending" />
+                                    )}
+                                    {status === "sent" && (
+                                      <Check className="h-3 w-3 text-neutral-400" aria-label="Sent" />
+                                    )}
+                                    {status === "failed" && (
+                                      <span className="flex items-center gap-0.5 text-red-400">
+                                        <AlertCircle className="h-3 w-3" aria-label="Failed" />
+                                        Failed
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -953,7 +1061,7 @@ function MessagesInner() {
                 <div className="shrink-0 border-t border-neutral-900 bg-neutral-950 px-3 py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0 border-l-2 border-neutral-500 pl-2.5">
                     <p className="text-[11px] font-medium text-neutral-400">
-                      Replying to {replyingTo.sender_id === user.id ? "yourself" : `@${active.ghost_name}`}
+                      Replying to {replyingTo.sender_id === user.id ? "yourself" : active.ghost_name}
                     </p>
                     <p className="text-xs text-neutral-200 truncate">
                       {replyingTo.body || (replyingTo.image_url ? "Photo" : "Message")}
@@ -1014,7 +1122,7 @@ function MessagesInner() {
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   maxLength={1000}
-                  placeholder={`Message @${active.ghost_name}...`}
+                  placeholder={`Message ${active.ghost_name}...`}
                   className="flex-1 min-w-0 rounded-xl border border-neutral-800 bg-neutral-950 px-3.5 py-2 text-sm text-white placeholder-neutral-500 focus:border-neutral-600 focus:outline-none"
                 />
                 <button
@@ -1050,14 +1158,44 @@ function MessagesInner() {
             aria-label="Message options"
             className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
           >
-            <motion.div
-              initial={{ y: 20, opacity: 0, scale: 0.98 }}
-              animate={{ y: 0, opacity: 1, scale: 1 }}
-              exit={{ y: 12, opacity: 0, scale: 0.98 }}
-              transition={{ duration: 0.16 }}
+            <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-xs rounded-t-2xl sm:rounded-2xl border border-neutral-800 bg-neutral-950 overflow-hidden shadow-2xl"
+              className="w-full sm:max-w-xs flex flex-col items-center gap-2.5 px-3 pb-3 sm:p-0"
             >
+              {/* Fixed 6-emoji reaction pill (no + button) */}
+              <motion.div
+                initial={{ y: 12, opacity: 0, scale: 0.94 }}
+                animate={{ y: 0, opacity: 1, scale: 1 }}
+                exit={{ y: 8, opacity: 0, scale: 0.94 }}
+                transition={{ duration: 0.14 }}
+                className="flex items-center gap-1 rounded-full border border-neutral-800 bg-neutral-950 px-2 py-1.5 shadow-2xl"
+              >
+                {REACTION_EMOJIS.map((emoji) => {
+                  const activeRx = reactions[menuMsg.id]?.[user.id] === emoji;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => void toggleReaction(menuMsg, emoji)}
+                      aria-label={`React with ${emoji}`}
+                      className={cn(
+                        "flex h-9 w-9 items-center justify-center rounded-full text-xl transition hover:scale-115 active:scale-95 cursor-pointer",
+                        activeRx && "bg-neutral-800 ring-1 ring-neutral-600",
+                      )}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+              </motion.div>
+
+              <motion.div
+                initial={{ y: 20, opacity: 0, scale: 0.98 }}
+                animate={{ y: 0, opacity: 1, scale: 1 }}
+                exit={{ y: 12, opacity: 0, scale: 0.98 }}
+                transition={{ duration: 0.16 }}
+                className="w-full rounded-2xl border border-neutral-800 bg-neutral-950 overflow-hidden shadow-2xl"
+              >
               {(menuMsg.body || menuMsg.image_url) && (
                 <div className="border-b border-neutral-800/80 px-4 py-2.5 text-xs text-neutral-400 truncate">
                   {menuMsg.body || "Photo"}
@@ -1108,7 +1246,8 @@ function MessagesInner() {
                   </button>
                 )}
               </div>
-            </motion.div>
+              </motion.div>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -242,14 +242,14 @@ export default function ProfilePage() {
         .select("id")
         .single();
       if (notif?.id) sendPushEvent("notification", notif.id);
-      toast(`Following @${target.ghost_name}`);
+      toast(`Following ${target.ghost_name}`);
     } else {
       await supabase
         .from("follows")
         .delete()
         .eq("follower_id", user.id)
         .eq("following_id", target.id);
-      toast(`Unfollowed @${target.ghost_name}`, "info");
+      toast(`Unfollowed ${target.ghost_name}`, "info");
     }
   };
 
@@ -504,7 +504,7 @@ export default function ProfilePage() {
           </div>
         </div>
 
-        <h1 className="mt-3 text-xl font-bold">@{target.ghost_name}</h1>
+        <h1 className="mt-3 text-xl font-bold">{target.ghost_name}</h1>
 
         {editingBio ? (
           <div className="mt-2 flex flex-col gap-2">
@@ -686,7 +686,7 @@ export default function ProfilePage() {
                       <Avatar src={p.avatar_url} alt={p.ghost_name} size="sm" />
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-white truncate">
-                          @{p.ghost_name}
+                          {p.ghost_name}
                         </p>
                         {p.bio && (
                           <p className="text-xs text-neutral-400 truncate">{p.bio}</p>
