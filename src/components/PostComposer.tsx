@@ -6,6 +6,7 @@ import { useApp } from "./AppProvider";
 import { Avatar } from "./Avatar";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
+import { sendPushEvent } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
 import { cn, extractMentions } from "@/lib/utils";
 
@@ -160,12 +161,17 @@ export function PostComposer({
             .eq("id", parentId)
             .maybeSingle();
           if (parentPost && parentPost.author_id !== user.id) {
-            await supabase.from("notifications").insert({
-              user_id: parentPost.author_id,
-              actor_id: user.id,
-              type: "reply",
-              post_id: parentId,
-            });
+            const { data: replyNotif } = await supabase
+              .from("notifications")
+              .insert({
+                user_id: parentPost.author_id,
+                actor_id: user.id,
+                type: "reply",
+                post_id: parentId,
+              })
+              .select("id")
+              .single();
+            if (replyNotif?.id) sendPushEvent("notification", replyNotif.id);
           }
         }
 
@@ -177,14 +183,20 @@ export function PostComposer({
             .in("ghost_name", mentioned)
             .neq("id", user.id);
           if (mentionedProfs && mentionedProfs.length > 0) {
-            await supabase.from("notifications").insert(
-              mentionedProfs.map((p) => ({
-                user_id: p.id,
-                actor_id: user.id,
-                type: "mention",
-                post_id: targetPostId,
-              })),
-            );
+            const { data: mentionNotifs } = await supabase
+              .from("notifications")
+              .insert(
+                mentionedProfs.map((p) => ({
+                  user_id: p.id,
+                  actor_id: user.id,
+                  type: "mention",
+                  post_id: targetPostId,
+                })),
+              )
+              .select("id");
+            for (const n of mentionNotifs ?? []) {
+              sendPushEvent("notification", n.id);
+            }
           }
         }
       }

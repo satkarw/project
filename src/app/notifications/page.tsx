@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AtSign, CheckCheck, Heart, MessageSquare, Repeat2, UserPlus } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import type { AppNotification } from "@/lib/supabase/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
@@ -121,17 +122,20 @@ export default function NotificationsPage() {
 
   return (
     <div>
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-neutral-800 bg-black/85 px-4 py-3 backdrop-blur">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-neutral-800 bg-black/85 px-4 py-3 backdrop-blur">
         <h1 className="font-semibold text-lg">Notifications</h1>
-        {items.some((i) => !i.read) && (
-          <button
-            onClick={() => void markAllRead()}
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white cursor-pointer"
-          >
-            <CheckCheck className="h-3.5 w-3.5" />
-            Mark read
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <PushNotificationsControl />
+          {items.some((i) => !i.read) && (
+            <button
+              onClick={() => void markAllRead()}
+              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-neutral-300 hover:bg-neutral-900 hover:text-white cursor-pointer"
+            >
+              <CheckCheck className="h-3.5 w-3.5" />
+              Mark read
+            </button>
+          )}
+        </div>
       </header>
 
       <div className="divide-y divide-neutral-900">

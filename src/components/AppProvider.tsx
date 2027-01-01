@@ -12,6 +12,7 @@ import type { User } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertCircle, CheckCircle2, Ghost, Info, X } from "lucide-react";
 import { getSupabaseBrowser, isSupabaseConfigured } from "@/lib/supabase/client";
+import { registerServiceWorker } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
 import { cn, validateGhostName } from "@/lib/utils";
 
@@ -162,6 +163,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const supabase = getSupabaseBrowser();
     if (!supabase || !user) return;
+    void registerServiceWorker();
     const channel = supabase
       .channel(`badges:${user.id}`)
       .on(

@@ -6,6 +6,7 @@ import { Hash, Sparkles } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { Avatar } from "./Avatar";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
+import { sendPushEvent } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
 import { getTrendingTags } from "@/lib/utils";
 
@@ -75,11 +76,16 @@ export function RightSidebar() {
 
     if (isNow) {
       await supabase.from("follows").insert({ follower_id: user.id, following_id: target.id });
-      await supabase.from("notifications").insert({
-        user_id: target.id,
-        actor_id: user.id,
-        type: "follow",
-      });
+      const { data: notif } = await supabase
+        .from("notifications")
+        .insert({
+          user_id: target.id,
+          actor_id: user.id,
+          type: "follow",
+        })
+        .select("id")
+        .single();
+      if (notif?.id) sendPushEvent("notification", notif.id);
       toast(`Following @${target.ghost_name}`);
     } else {
       await supabase

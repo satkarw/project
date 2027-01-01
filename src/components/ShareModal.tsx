@@ -6,6 +6,7 @@ import { Check, Link2, Loader2, Search, Share2, X } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { Avatar } from "./Avatar";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
+import { sendPushEvent } from "@/lib/push";
 import type { Profile } from "@/lib/supabase/types";
 
 interface ShareModalProps {
@@ -87,17 +88,22 @@ export function ShareModal({ open, postId, postPreview, onClose }: ShareModalPro
 
     setSendingTo(target.id);
     const body = note.trim() ? `${note.trim()}\n${shareUrl}` : shareUrl;
-    const { error } = await supabase.from("messages").insert({
-      sender_id: user.id,
-      recipient_id: target.id,
-      body,
-    });
+    const { data, error } = await supabase
+      .from("messages")
+      .insert({
+        sender_id: user.id,
+        recipient_id: target.id,
+        body,
+      })
+      .select("id")
+      .single();
     setSendingTo(null);
 
     if (error) {
       toast("Could not send post", "error");
       return;
     }
+    if (data?.id) sendPushEvent("message", data.id);
     setSentTo((prev) => new Set(prev).add(target.id));
     toast(`Sent to @${target.ghost_name}`);
   };

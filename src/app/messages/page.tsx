@@ -7,8 +7,10 @@ import { AlertCircle, ArrowLeft, Check, Clock, ImagePlus, Loader2, Search, Send,
 import { useApp } from "@/components/AppProvider";
 import { Avatar } from "@/components/Avatar";
 import { ImageLightbox } from "@/components/ImageLightbox";
+import { PushNotificationsControl } from "@/components/PushNotificationsControl";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
+import { sendPushEvent } from "@/lib/push";
 import type { DirectMessage, Profile } from "@/lib/supabase/types";
 import { cn, formatChatDivider, formatRelativeTime } from "@/lib/utils";
 
@@ -311,6 +313,7 @@ function MessagesInner() {
 
       if (previewToRevoke) URL.revokeObjectURL(previewToRevoke);
       if (data) {
+        sendPushEvent("message", data.id);
         markPeerSeen(active.id, data.created_at);
         setContactMeta((prev) => {
           const next = {
@@ -377,8 +380,10 @@ function MessagesInner() {
             )}
           </h1>
         </div>
-        {active && (
+        {active ? (
           <span className="hidden sm:inline text-xs text-neutral-500">Live 1:1</span>
+        ) : (
+          <PushNotificationsControl />
         )}
       </header>
 

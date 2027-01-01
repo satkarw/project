@@ -12,6 +12,7 @@ import { PostComposer } from "@/components/PostComposer";
 import { SkeletonCard } from "@/components/SkeletonCard";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
+import { sendPushEvent } from "@/lib/push";
 import type { FeedPost, Profile } from "@/lib/supabase/types";
 import { cn, formatJoinDate, validateGhostName } from "@/lib/utils";
 
@@ -231,11 +232,16 @@ export default function ProfilePage() {
 
     if (next) {
       await supabase.from("follows").insert({ follower_id: user.id, following_id: target.id });
-      await supabase.from("notifications").insert({
-        user_id: target.id,
-        actor_id: user.id,
-        type: "follow",
-      });
+      const { data: notif } = await supabase
+        .from("notifications")
+        .insert({
+          user_id: target.id,
+          actor_id: user.id,
+          type: "follow",
+        })
+        .select("id")
+        .single();
+      if (notif?.id) sendPushEvent("notification", notif.id);
       toast(`Following @${target.ghost_name}`);
     } else {
       await supabase

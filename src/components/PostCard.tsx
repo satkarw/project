@@ -23,6 +23,7 @@ import { PostText } from "./PostText";
 import { ShareModal } from "./ShareModal";
 import { useApp } from "./AppProvider";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
+import { sendPushEvent } from "@/lib/push";
 import type { FeedPost, Profile } from "@/lib/supabase/types";
 import { cn, formatRelativeTime } from "@/lib/utils";
 
@@ -103,12 +104,17 @@ export function PostCard({ post, onDeleted, disableLink, isPinned, onTogglePin }
         return;
       }
       if (post.author_id && post.author_id !== user.id) {
-        await supabase.from("notifications").insert({
-          user_id: post.author_id,
-          actor_id: user.id,
-          type: "like",
-          post_id: post.id,
-        });
+        const { data: notif } = await supabase
+          .from("notifications")
+          .insert({
+            user_id: post.author_id,
+            actor_id: user.id,
+            type: "like",
+            post_id: post.id,
+          })
+          .select("id")
+          .single();
+        if (notif?.id) sendPushEvent("notification", notif.id);
       }
     } else {
       const { error } = await supabase
@@ -150,12 +156,17 @@ export function PostCard({ post, onDeleted, disableLink, isPinned, onTogglePin }
     if (next) {
       toast("Reposted");
       if (post.author_id && post.author_id !== user.id) {
-        await supabase.from("notifications").insert({
-          user_id: post.author_id,
-          actor_id: user.id,
-          type: "repost",
-          post_id: post.id,
-        });
+        const { data: notif } = await supabase
+          .from("notifications")
+          .insert({
+            user_id: post.author_id,
+            actor_id: user.id,
+            type: "repost",
+            post_id: post.id,
+          })
+          .select("id")
+          .single();
+        if (notif?.id) sendPushEvent("notification", notif.id);
       }
     }
   };
