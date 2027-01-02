@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import * as webpush from "web-push";
+import { describeCallLogPreview, parseCallLog } from "@/lib/call-log";
 
 export const runtime = "nodejs";
 
@@ -141,13 +142,16 @@ export async function POST(req: Request) {
 
     const senderName = sender?.ghost_name ?? "Someone";
     const trimmed = (msg.body ?? "").trim();
-    const preview = trimmed
-      ? trimmed.length > 140
-        ? `${trimmed.slice(0, 137)}...`
-        : trimmed
-      : msg.image_url
-        ? "Sent a photo"
-        : "Sent you a message";
+    const callLog = parseCallLog(trimmed);
+    const preview = callLog
+      ? describeCallLogPreview(callLog, msg.recipient_id)
+      : trimmed
+        ? trimmed.length > 140
+          ? `${trimmed.slice(0, 137)}...`
+          : trimmed
+        : msg.image_url
+          ? "Sent a photo"
+          : "Sent you a message";
 
     recipientId = msg.recipient_id;
     pushPayload = {

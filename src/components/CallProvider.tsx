@@ -20,6 +20,7 @@ import {
   MonitorUp,
   Phone,
   PhoneOff,
+  PictureInPicture2,
   RefreshCw,
   SwitchCamera,
   Video,
@@ -29,7 +30,8 @@ import {
 import { useApp } from "./AppProvider";
 import { Avatar } from "./Avatar";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
-import { sendCallPushEvent } from "@/lib/push";
+import { encodeCallLog, type CallLogPayload } from "@/lib/call-log";
+import { sendCallPushEvent, sendPushEvent } from "@/lib/push";
 import {
   describeMediaError,
   formatCallDuration,
@@ -63,8 +65,8 @@ type CallSignal =
       caller: CallPeer;
     }
   | { type: "busy"; callId: string; from: string; to: string }
-  | { type: "cancel"; callId: string; from: string; to: string }
-  | { type: "decline"; callId: string; from: string; to: string }
+  | { type: "cancel"; callId: string; from: string; to: string; logged?: boolean }
+  | { type: "decline"; callId: string; from: string; to: string; logged?: boolean }
   | {
       type: "accept";
       callId: string;
@@ -104,7 +106,7 @@ type CallSignal =
       videoEnabled: boolean;
       screenSharing: boolean;
     }
-  | { type: "hangup"; callId: string; from: string; to: string };
+  | { type: "hangup"; callId: string; from: string; to: string; logged?: boolean };
 
 interface SessionRuntime {
   callId: string | null;
@@ -112,6 +114,10 @@ interface SessionRuntime {
   role: "caller" | "callee" | null;
   mode: CallMode;
   peer: CallPeer | null;
+  callerId: string | null;
+  callerName: string;
+  wasConnected: boolean;
+  connectedAt: number | null;
   pc: RTCPeerConnection | null;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
@@ -134,6 +140,7 @@ interface OutboundHandle {
 }
 
 interface CallContextValue {
+  activeCallId: string | null;
   status: CallStatus;
   mode: CallMode;
   peer: CallPeer | null;
@@ -165,6 +172,10 @@ function createEmptySession(): SessionRuntime {
     role: null,
     mode: "audio",
     peer: null,
+    callerId: null,
+    callerName: "",
+    wasConnected: false,
+    connectedAt: null,
     pc: null,
     audioSender: null,
     videoSender: null,
@@ -228,6 +239,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const dialogTitleId = useId();
 
   const [mounted, setMounted] = useState(false);
+  const [activeCallId, setActiveCallId] = useState<string | null>(null);
   const [status, setStatus] = useState<CallStatus>("idle");
   const [mode, setMode] = useState<CallMode>("audio");
   const [peer, setPeer] = useState<CallPeer | null>(null);
@@ -252,12 +264,18 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [canScreenShare, setCanScreenShare] = useState(false);
   const [canFlipCamera, setCanFlipCamera] = useState(false);
+  const [canOsPip, setCanOsPip] = useState(false);
+  const [inOsPip, setInOsPip] = useState(false);
   const [facingModeUI, setFacingModeUI] = useState<"user" | "environment">("user");
   const [switchingCamera, setSwitchingCamera] = useState(false);
 
   const sessionRef = useRef<SessionRuntime>(createEmptySession());
+  const loggedTerminalRef = useRef<Set<string>>(new Set());
   const outboundRef = useRef<OutboundHandle | null>(null);
   const remoteAudioElRef = useRef<HTMLAudioElement>(null);
+  const osPipVideoRef = useRef<HTMLVideoElement>(null);
+  const fallbackCanvasStreamRef = useRef<MediaStream | null>(null);
+  const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const dragAreaRef = useRef<HTMLDivElement>(null);
   const flippingRef = useRef(false);
@@ -272,13 +290,22 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const connectedAtRef = useRef<number | null>(null);
 
   const refreshCameraCapabilities = useCallback(async () => {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
-    const hasDisplayMedia = typeof navigator.mediaDevices.getDisplayMedia === "function";
+    if (typeof navigator === "undefined") return;
+    const hasDisplayMedia = Boolean(
+      navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function",
+    );
+    const pipSupported =
+      typeof document !== "undefined" &&
+      Boolean(
+        document.pictureInPictureEnabled &&
+          typeof HTMLVideoElement !== "undefined" &&
+          "requestPictureInPicture" in HTMLVideoElement.prototype,
+      );
     const mobileUA = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
     const coarse = window.matchMedia("(pointer: coarse)").matches;
     let multiCam = coarse || mobileUA;
     try {
-      const devices = (await navigator.mediaDevices.enumerateDevices?.()) ?? [];
+      const devices = (await navigator.mediaDevices?.enumerateDevices?.()) ?? [];
       if (devices.filter((d) => d.kind === "videoinput").length > 1) {
         multiCam = true;
       }
@@ -287,6 +314,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
     setCanScreenShare(hasDisplayMedia);
     setCanFlipCamera(multiCam);
+    setCanOsPip(pipSupported);
   }, []);
 
   useEffect(() => {
@@ -296,6 +324,39 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
     void init();
   }, [refreshCameraCapabilities]);
+
+  // Write Instagram-style call events (started / ended / missed) directly into the DM thread
+  const writeCallLog = useCallback(
+    async (
+      peerId: string,
+      payload: Omit<CallLogPayload, "v">,
+      notifyMissedPush = false,
+    ) => {
+      const supabase = getSupabaseBrowser();
+      if (!supabase || !userId || !peerId) return;
+      if (payload.event !== "started") {
+        if (loggedTerminalRef.current.has(payload.callId)) return;
+        loggedTerminalRef.current.add(payload.callId);
+      }
+      try {
+        const { data } = await supabase
+          .from("messages")
+          .insert({
+            sender_id: userId,
+            recipient_id: peerId,
+            body: encodeCallLog(payload),
+          })
+          .select("id")
+          .maybeSingle();
+        if (notifyMissedPush && data?.id) {
+          sendPushEvent("message", data.id);
+        }
+      } catch {
+        // Never block call teardown if logging fails
+      }
+    },
+    [userId],
+  );
 
   // Attach persistent remote audio stream outside the modal so minimizing never interrupts audio
   useEffect(() => {
@@ -451,14 +512,28 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         } catch {}
       }
 
+      if (
+        typeof document !== "undefined" &&
+        document.pictureInPictureElement &&
+        document.pictureInPictureElement === osPipVideoRef.current
+      ) {
+        void document.exitPictureInPicture().catch(() => {});
+      }
+      if (fallbackCanvasStreamRef.current) {
+        fallbackCanvasStreamRef.current.getTracks().forEach((t) => t.stop());
+        fallbackCanvasStreamRef.current = null;
+      }
+
       sessionRef.current = createEmptySession();
 
+      setActiveCallId(null);
       setStatus("idle");
       setMode("audio");
       setPeer(null);
       setMinimized(false);
       setSwappedFeeds(false);
       setSwitchingCamera(false);
+      setInOsPip(false);
       setLocalMedia({ audioEnabled: true, videoEnabled: false, screenSharing: false });
       setPeerMedia({ audioEnabled: true, videoEnabled: false, screenSharing: false });
       setLocalVideoStream(null);
@@ -497,7 +572,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   const startCallClock = useCallback(() => {
     if (connectedAtRef.current !== null) return;
-    connectedAtRef.current = Date.now();
+    const now = Date.now();
+    connectedAtRef.current = now;
+    sessionRef.current.wasConnected = true;
+    sessionRef.current.connectedAt = now;
     setElapsedSeconds(0);
     clockIntervalRef.current = setInterval(() => {
       if (connectedAtRef.current !== null) {
@@ -624,14 +702,39 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           if (!hardFailTimerRef.current) {
             hardFailTimerRef.current = setTimeout(() => {
               hardFailTimerRef.current = null;
-              if (sessionRef.current.callId === callId) {
-                const targetId = sessionRef.current.peer?.id;
+              const cur = sessionRef.current;
+              if (cur.callId === callId) {
+                const targetId = cur.peer?.id;
                 if (userId && targetId) {
+                  if (cur.role === "caller") {
+                    if (cur.wasConnected) {
+                      const durationSec = cur.connectedAt
+                        ? Math.max(1, Math.round((Date.now() - cur.connectedAt) / 1000))
+                        : 1;
+                      void writeCallLog(targetId, {
+                        callId,
+                        event: "ended",
+                        mode: cur.mode,
+                        callerId: cur.callerId ?? userId,
+                        callerName: cur.callerName,
+                        durationSec,
+                      });
+                    } else {
+                      void writeCallLog(targetId, {
+                        callId,
+                        event: "missed",
+                        mode: cur.mode,
+                        callerId: cur.callerId ?? userId,
+                        callerName: cur.callerName,
+                      });
+                    }
+                  }
                   void sendSignal(targetId, {
                     type: "hangup",
                     callId,
                     from: userId,
                     to: targetId,
+                    logged: cur.role === "caller",
                   });
                 }
                 cleanupCall(targetId);
@@ -655,6 +758,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       startCallClock,
       toast,
       userId,
+      writeCallLog,
     ],
   );
 
@@ -696,7 +800,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           videoTrack: stream.getVideoTracks()[0] ?? null,
         };
       } catch (err) {
-        // Graceful fallback: if user starts/answers a video call on a device without a camera, fall back to voice
         const errName = err instanceof DOMException ? err.name : "";
         if (wantsVideo && (errName === "NotFoundError" || errName === "OverconstrainedError")) {
           try {
@@ -753,6 +856,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         role: "caller",
         mode: effectiveMode,
         peer: target,
+        callerId: userId,
+        callerName: profile.ghost_name,
         localAudioTrack: media.audioTrack,
         localVideoTrack: media.videoTrack,
         audioEnabled: true,
@@ -761,6 +866,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         facingMode: "user",
       };
 
+      setActiveCallId(callId);
       setPeer(target);
       setMode(effectiveMode);
       setStatus("outgoing");
@@ -773,6 +879,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         screenSharing: false,
       });
       setLocalVideoStream(media.videoTrack ? new MediaStream([media.videoTrack]) : null);
+
+      // Insert "<caller> started a call" log immediately into the chat timeline
+      void writeCallLog(target.id, {
+        callId,
+        event: "started",
+        mode: effectiveMode,
+        callerId: userId,
+        callerName: profile.ghost_name,
+      });
 
       const invitePayload: CallSignal = {
         type: "invite",
@@ -787,11 +902,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         },
       };
 
-      // Trigger Web Push alert for backgrounded / mobile PWA recipient
       sendCallPushEvent(target.id, effectiveMode);
       await sendSignal(target.id, invitePayload);
 
-      // Repeat invite while ringing so a recipient waking from push catches it immediately
       inviteIntervalRef.current = setInterval(() => {
         if (
           sessionRef.current.callId === callId &&
@@ -802,22 +915,32 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       }, INVITE_HEARTBEAT_MS);
 
       ringTimerRef.current = setTimeout(() => {
-        if (
-          sessionRef.current.callId === callId &&
-          sessionRef.current.status === "outgoing"
-        ) {
+        const cur = sessionRef.current;
+        if (cur.callId === callId && cur.status === "outgoing") {
+          void writeCallLog(
+            target.id,
+            {
+              callId,
+              event: "missed",
+              mode: cur.mode,
+              callerId: userId,
+              callerName: profile.ghost_name,
+            },
+            true,
+          );
           void sendSignal(target.id, {
             type: "cancel",
             callId,
             from: userId,
             to: target.id,
+            logged: true,
           });
           cleanupCall(target.id);
           toast(`${target.ghost_name} didn't answer.`, "info");
         }
       }, RING_TIMEOUT_MS);
     },
-    [acquireLocalMedia, cleanupCall, profile, sendSignal, toast, userId],
+    [acquireLocalMedia, cleanupCall, profile, sendSignal, toast, userId, writeCallLog],
   );
 
   const answerCall = useCallback(
@@ -834,7 +957,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       const media = await acquireLocalMedia(wantsVideo, "user");
       if (!media) return;
 
-      // Verify caller didn't cancel while permission prompt was open
       if (sessionRef.current.callId !== s.callId || sessionRef.current.status !== "incoming") {
         media.audioTrack.stop();
         media.videoTrack?.stop();
@@ -859,7 +981,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setLocalMedia({ audioEnabled: true, videoEnabled: hasVideo, screenSharing: false });
       setLocalVideoStream(media.videoTrack ? new MediaStream([media.videoTrack]) : null);
 
-      // Unlock remote audio element right inside the user click gesture
       unlockRemoteAudio();
 
       await sendSignal(target.id, {
@@ -879,20 +1000,55 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     if (!userId || s.status !== "incoming" || !s.callId || !s.peer) return;
     const targetId = s.peer.id;
     const callId = s.callId;
+    void writeCallLog(targetId, {
+      callId,
+      event: "missed",
+      mode: s.mode,
+      callerId: s.callerId ?? targetId,
+      callerName: s.callerName || s.peer.ghost_name,
+    });
     void sendSignal(targetId, {
       type: "decline",
       callId,
       from: userId,
       to: targetId,
+      logged: true,
     });
     cleanupCall(targetId);
-  }, [cleanupCall, sendSignal, userId]);
+  }, [cleanupCall, sendSignal, userId, writeCallLog]);
 
   const endCall = useCallback(() => {
     const s = sessionRef.current;
     if (!userId || s.status === "idle" || !s.callId || !s.peer) return;
     const targetId = s.peer.id;
     const callId = s.callId;
+
+    if (s.wasConnected) {
+      const durationSec = s.connectedAt
+        ? Math.max(1, Math.round((Date.now() - s.connectedAt) / 1000))
+        : 1;
+      void writeCallLog(targetId, {
+        callId,
+        event: "ended",
+        mode: s.mode,
+        callerId: s.callerId ?? userId,
+        callerName: s.callerName || s.peer.ghost_name,
+        durationSec,
+      });
+    } else {
+      void writeCallLog(
+        targetId,
+        {
+          callId,
+          event: "missed",
+          mode: s.mode,
+          callerId: s.callerId ?? userId,
+          callerName: s.callerName || s.peer.ghost_name,
+        },
+        s.status === "outgoing",
+      );
+    }
+
     const signalType =
       s.status === "outgoing" ? "cancel" : s.status === "incoming" ? "decline" : "hangup";
     void sendSignal(targetId, {
@@ -900,9 +1056,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       callId,
       from: userId,
       to: targetId,
+      logged: true,
     });
     cleanupCall(targetId);
-  }, [cleanupCall, sendSignal, userId]);
+  }, [cleanupCall, sendSignal, userId, writeCallLog]);
 
   const toggleMute = useCallback(() => {
     const s = sessionRef.current;
@@ -918,7 +1075,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     const s = sessionRef.current;
     if (s.status === "idle") return;
 
-    // Turning off active camera
     if (s.videoEnabled && !s.screenSharing) {
       s.videoEnabled = false;
       if (s.videoSender) {
@@ -935,7 +1091,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // Turning camera ON (either from audio-only state or replacing screen share)
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -994,7 +1149,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     flippingRef.current = true;
     setSwitchingCamera(true);
 
-    const activeCallId = s.callId;
+    const activeId = s.callId;
     const prevTrack = s.localVideoTrack;
     const prevFacing = s.facingMode;
     const prevDeviceId = prevTrack?.getSettings?.().deviceId;
@@ -1002,12 +1157,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       prevFacing === "user" ? "environment" : "user";
 
     try {
-      // Enumerate available video inputs while permission is active
       const devices = (await navigator.mediaDevices.enumerateDevices?.()) ?? [];
       const videoInputs = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
 
-      // Mobile camera HALs (Android Chrome / iOS Safari) hold an exclusive hardware lock
-      // on the active lens; detach and stop the current track BEFORE opening the opposite lens.
+      // Mobile camera HALs lock the active lens; detach & stop BEFORE opening the opposite lens
       if (s.videoSender) {
         await s.videoSender.replaceTrack(null).catch(() => {});
       }
@@ -1018,7 +1171,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
       let stream: MediaStream | null = null;
 
-      // 1. Try exact facingMode first so mobile browsers never silently stay on the front lens
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
@@ -1032,7 +1184,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         stream = null;
       }
 
-      // 2. Fallback: pick an alternate videoinput deviceId (preferring matching back/front label)
       if (!stream && videoInputs.length > 1) {
         const candidates = prevDeviceId
           ? videoInputs.filter((d) => d.deviceId !== prevDeviceId)
@@ -1060,7 +1211,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 3. Fallback: non-exact facingMode hint
       if (!stream) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
@@ -1076,7 +1226,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 4. Safety recovery: restore previous camera so the user never loses video
       let resolvedFacing: "user" | "environment" = nextFacing;
       if (!stream) {
         resolvedFacing = prevFacing;
@@ -1094,7 +1243,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       const nextTrack = stream.getVideoTracks()[0];
       if (!nextTrack) throw new Error("No video track returned");
 
-      if (sessionRef.current.callId !== activeCallId || sessionRef.current.status === "idle") {
+      if (sessionRef.current.callId !== activeId || sessionRef.current.status === "idle") {
         nextTrack.stop();
         return;
       }
@@ -1187,11 +1336,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setLocalMedia((prev) => ({ ...prev, videoEnabled: true, screenSharing: true }));
       broadcastLocalMediaState();
     } catch {
-      // User dismissed browser screen-picker; no error toast needed
+      // User dismissed browser screen-picker
     }
   }, [broadcastLocalMediaState]);
 
-  // Persistent personal signaling inbox channel (keyed on stable userId so route changes/token refreshes never disrupt calls)
+  // Persistent personal signaling inbox channel
   useEffect(() => {
     const supabase = getSupabaseBrowser();
     if (!supabase || !userId) return;
@@ -1221,8 +1370,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             role: "callee",
             mode: signal.mode,
             peer: signal.caller,
+            callerId: signal.caller.id,
+            callerName: signal.caller.ghost_name,
           };
 
+          setActiveCallId(signal.callId);
           setPeer(signal.caller);
           setMode(signal.mode);
           setStatus("incoming");
@@ -1251,6 +1403,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         case "busy": {
           if (s.callId !== signal.callId) return;
           const peerName = s.peer?.ghost_name ?? "Ghost";
+          void writeCallLog(signal.from, {
+            callId: signal.callId,
+            event: "missed",
+            mode: s.mode,
+            callerId: s.callerId ?? userId,
+            callerName: s.callerName,
+          });
           cleanupCall(signal.from);
           toast(`${peerName} is on another call.`, "info");
           return;
@@ -1259,6 +1418,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         case "cancel": {
           if (s.callId !== signal.callId) return;
           const peerName = s.peer?.ghost_name ?? "Ghost";
+          if (!signal.logged) {
+            void writeCallLog(signal.from, {
+              callId: signal.callId,
+              event: "missed",
+              mode: s.mode,
+              callerId: s.callerId ?? signal.from,
+              callerName: s.callerName || peerName,
+            });
+          }
           cleanupCall(signal.from);
           toast(`Missed call from ${peerName}.`, "info");
           return;
@@ -1266,6 +1434,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
         case "decline": {
           if (s.callId !== signal.callId) return;
+          if (!signal.logged) {
+            void writeCallLog(signal.from, {
+              callId: signal.callId,
+              event: "missed",
+              mode: s.mode,
+              callerId: s.callerId ?? userId,
+              callerName: s.callerName,
+            });
+          }
           cleanupCall(signal.from);
           toast("Call declined.", "info");
           return;
@@ -1410,6 +1587,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             screenSharing: signal.screenSharing,
           });
           if (signal.videoEnabled) {
+            s.mode = "video";
             setMode("video");
           }
           return;
@@ -1417,6 +1595,29 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
         case "hangup": {
           if (s.callId !== signal.callId) return;
+          if (!signal.logged) {
+            if (s.wasConnected) {
+              const durationSec = s.connectedAt
+                ? Math.max(1, Math.round((Date.now() - s.connectedAt) / 1000))
+                : 1;
+              void writeCallLog(signal.from, {
+                callId: signal.callId,
+                event: "ended",
+                mode: s.mode,
+                callerId: s.callerId ?? signal.from,
+                callerName: s.callerName || s.peer?.ghost_name || "Ghost",
+                durationSec,
+              });
+            } else {
+              void writeCallLog(signal.from, {
+                callId: signal.callId,
+                event: "missed",
+                mode: s.mode,
+                callerId: s.callerId ?? signal.from,
+                callerName: s.callerName || s.peer?.ghost_name || "Ghost",
+              });
+            }
+          }
           cleanupCall(signal.from);
           toast("Call ended.", "info");
           return;
@@ -1433,6 +1634,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       })
       .subscribe();
 
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (sessionRef.current.status === "connected") {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+
     const handlePageHide = () => {
       const s = sessionRef.current;
       if (s.callId && s.peer && s.status !== "idle") {
@@ -1443,6 +1651,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           callId: s.callId,
           from: userId,
           to: s.peer.id,
+          logged: false,
         });
         s.localAudioTrack?.stop();
         s.localVideoTrack?.stop();
@@ -1450,9 +1659,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
+    window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("pagehide", handlePageHide);
 
     return () => {
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       window.removeEventListener("pagehide", handlePageHide);
       void supabase.removeChannel(inboxChannel);
     };
@@ -1463,9 +1674,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     sendSignal,
     toast,
     userId,
+    writeCallLog,
   ]);
 
-  // Clean up active call if user signs out
   useEffect(() => {
     if (!userId && sessionRef.current.status !== "idle") {
       cleanupCall();
@@ -1508,7 +1719,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const pipStream = showSwapMode ? remoteVideoStream : localVideoStream;
   const pipMirrored = showSwapMode ? false : localMirrored;
 
-  // Minimized floating PiP video selection (like Instagram / WhatsApp)
   const miniHasVideo = hasRemoteVideo || hasLocalVideo;
   const miniMainStream = hasRemoteVideo ? remoteVideoStream : localVideoStream;
   const miniMainMirrored = hasRemoteVideo ? false : localMirrored;
@@ -1523,10 +1733,151 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           ? "Reconnecting…"
           : formatCallDuration(elapsedSeconds);
 
-  const isMinimizedVisible =
-    minimized &&
-    Boolean(peer) &&
-    (status === "outgoing" || status === "connecting" || status === "connected");
+  const isCallLive = status === "outgoing" || status === "connecting" || status === "connected";
+
+  // Keep OS-level Picture-in-Picture video element supplied with either active video or a 1fps canvas card
+  useEffect(() => {
+    const pipEl = osPipVideoRef.current;
+    if (!pipEl) return;
+
+    const onEnter = () => setInOsPip(true);
+    const onLeave = () => setInOsPip(false);
+    pipEl.addEventListener("enterpictureinpicture", onEnter);
+    pipEl.addEventListener("leavepictureinpicture", onLeave);
+    return () => {
+      pipEl.removeEventListener("enterpictureinpicture", onEnter);
+      pipEl.removeEventListener("leavepictureinpicture", onLeave);
+    };
+  }, []);
+
+  useEffect(() => {
+    const pipEl = osPipVideoRef.current;
+    if (!pipEl || !isCallLive || !peer) return;
+
+    if (miniHasVideo && miniMainStream) {
+      if (fallbackCanvasStreamRef.current) {
+        fallbackCanvasStreamRef.current.getTracks().forEach((t) => t.stop());
+        fallbackCanvasStreamRef.current = null;
+      }
+      if (pipEl.srcObject !== miniMainStream) {
+        pipEl.srcObject = miniMainStream;
+      }
+      void pipEl.play().catch(() => {});
+      return;
+    }
+
+    // Voice-only / cameras-off fallback: lightweight 240x320 canvas stream so OS PiP still floats over other apps
+    if (!fallbackCanvasRef.current && typeof document !== "undefined") {
+      const c = document.createElement("canvas");
+      c.width = 240;
+      c.height = 320;
+      fallbackCanvasRef.current = c;
+    }
+    const canvas = fallbackCanvasRef.current;
+    if (!canvas || typeof canvas.captureStream !== "function") return;
+
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#0f1115";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Subtle avatar ring
+      ctx.strokeStyle = "#2c3240";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(120, 122, 42, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#1e222b";
+      ctx.beginPath();
+      ctx.arc(120, 122, 38, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#e8eaf0";
+      ctx.textAlign = "center";
+      ctx.font = "600 26px system-ui, -apple-system, sans-serif";
+      ctx.fillText((peer.ghost_name[0] || "G").toUpperCase(), 120, 131);
+
+      ctx.font = "600 16px system-ui, -apple-system, sans-serif";
+      ctx.fillText(peer.ghost_name.slice(0, 18), 120, 200);
+
+      ctx.fillStyle = "#9ca3af";
+      ctx.font = "500 14px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(statusText, 120, 228);
+    }
+
+    if (!fallbackCanvasStreamRef.current) {
+      fallbackCanvasStreamRef.current = canvas.captureStream(1);
+    }
+    if (pipEl.srcObject !== fallbackCanvasStreamRef.current) {
+      pipEl.srcObject = fallbackCanvasStreamRef.current;
+    }
+    void pipEl.play().catch(() => {});
+  }, [isCallLive, miniHasVideo, miniMainStream, peer, statusText]);
+
+  const toggleOsPip = useCallback(async () => {
+    if (typeof document === "undefined") return;
+    const pipEl = osPipVideoRef.current;
+    if (!pipEl) return;
+
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (pipEl.readyState === 0) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            pipEl.removeEventListener("loadedmetadata", done);
+            resolve();
+          };
+          pipEl.addEventListener("loadedmetadata", done);
+          setTimeout(done, 700);
+        });
+      }
+      await pipEl.play().catch(() => {});
+      await pipEl.requestPictureInPicture();
+    } catch {
+      toast("Picture-in-Picture is not available right now.", "info");
+    }
+  }, [toast]);
+
+  // Register MediaSession metadata + Chrome Automatic Picture-in-Picture when switching tabs/apps
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    if (!isCallLive || !peer) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: peer.ghost_name,
+        artist: mode === "video" ? "GhostPost video call" : "GhostPost voice call",
+        artwork: [{ src: peer.avatar_url || "/icon-192.png" }],
+      });
+    } catch {}
+
+    const safeSetHandler = (action: string, handler: (() => void) | null) => {
+      try {
+        navigator.mediaSession.setActionHandler(action as MediaSessionAction, handler);
+      } catch {}
+    };
+
+    safeSetHandler("hangup", () => endCall());
+    safeSetHandler("enterpictureinpicture", () => {
+      if (!document.pictureInPictureElement) {
+        void toggleOsPip();
+      }
+    });
+
+    return () => {
+      safeSetHandler("hangup", null);
+      safeSetHandler("enterpictureinpicture", null);
+    };
+  }, [endCall, isCallLive, mode, peer, toggleOsPip]);
+
+  const isMinimizedVisible = minimized && Boolean(peer) && isCallLive;
 
   const floatingOverlays = (
     <>
@@ -1639,7 +1990,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                   : "w-32 h-44 sm:w-36 sm:h-48",
               )}
             >
-              {/* Full-bleed video or centered voice avatar */}
               {miniHasVideo && miniMainStream ? (
                 <>
                   <StreamVideo
@@ -1647,7 +1997,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                     mirrored={miniMainMirrored}
                     contain={miniMainContain}
                   />
-                  {/* Soft top & bottom legibility scrims */}
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/70 to-transparent"
@@ -1656,7 +2005,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/75 to-transparent"
                   />
-                  {/* Small corner self-view inset when both remote and local cameras are active */}
                   {hasRemoteVideo && hasLocalVideo && localVideoStream && (
                     <div className="pointer-events-none absolute bottom-2 right-2 h-16 w-11 overflow-hidden rounded-lg border border-white/20 bg-black shadow-lg">
                       <StreamVideo stream={localVideoStream} mirrored={localMirrored} />
@@ -1690,19 +2038,41 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                 </div>
               )}
 
-              {/* Top-right Expand button (just like Instagram / WhatsApp PiP) */}
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMinimized(false);
-                }}
-                aria-label="Expand call"
-                className="absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
+              {/* Top-right controls: OS Pop-out (over other apps) + Expand */}
+              <div className="absolute right-2 top-2 z-20 flex items-center gap-1.5">
+                {canOsPip && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleOsPip();
+                    }}
+                    title="Float over other apps"
+                    aria-label={inOsPip ? "Exit floating window" : "Float call over other apps"}
+                    className={cn(
+                      "flex h-8 w-8 items-center justify-center rounded-full backdrop-blur-md transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer",
+                      inOsPip
+                        ? "bg-white text-black"
+                        : "bg-black/55 text-white hover:bg-black/80",
+                    )}
+                  >
+                    <PictureInPicture2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMinimized(false);
+                  }}
+                  aria-label="Expand call"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
 
               {/* Bottom-left clean call timestamp only */}
               <div className="pointer-events-none absolute bottom-2 left-2.5 z-20 flex items-center gap-1">
@@ -1725,6 +2095,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   return (
     <CallContext.Provider
       value={{
+        activeCallId,
         status,
         mode,
         peer,
@@ -1739,10 +2110,18 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     >
       {children}
 
-      {/* Persistent audio sink outside <dialog> so minimizing/expanding or switching routes never drops voice */}
+      {/* Persistent audio sink outside <dialog> so minimizing or switching routes never drops voice */}
       <audio ref={remoteAudioElRef} autoPlay playsInline className="hidden" />
 
-      {/* Portal floating PiP & incoming banner directly to document.body so no route stacking context can hide them */}
+      {/* Persistent off-layout video sink for OS-level Picture-in-Picture across other apps */}
+      <video
+        ref={osPipVideoRef}
+        muted
+        playsInline
+        {...({ autoPictureInPicture: true } as Record<string, unknown>)}
+        className="pointer-events-none fixed -left-[9999px] top-0 h-px w-px opacity-0"
+      />
+
       {mounted && typeof document !== "undefined"
         ? createPortal(floatingOverlays, document.body)
         : null}
@@ -1752,12 +2131,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         ref={dialogRef}
         aria-labelledby={dialogTitleId}
         onCancel={(e) => {
-          // Pressing Esc or mobile back gesture minimizes the call instead of hanging up
           e.preventDefault();
           setMinimized(true);
         }}
         onClose={() => {
-          // Guarantee mobile hardware back gestures that force-close <dialog> transition cleanly to minimized PiP
           if (sessionRef.current.status !== "idle") {
             setMinimized(true);
           }
@@ -1789,7 +2166,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                   />
                 </>
               ) : (
-                /* Obsidian Voice / Camera-Off Stage with live speech-reactive halo */
                 <div
                   className="relative flex h-full w-full flex-col items-center justify-center px-6"
                   style={{
@@ -1849,24 +2225,43 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            {/* Top Chrome Bar — Minimize on left, clean timestamp-only pill in center, Switch Camera on right */}
+            {/* Top Chrome Bar — Minimize (+ OS Pop-out) on left, timestamp-only pill in center, Switch Camera on right */}
             <header
               style={{
                 paddingTop: "max(0.875rem, env(safe-area-inset-top, 0px))",
               }}
               className="relative z-20 flex items-center justify-between gap-3 px-4 sm:px-6"
             >
-              <button
-                type="button"
-                onClick={() => setMinimized(true)}
-                aria-label="Minimize call"
-                className="flex h-11 items-center gap-2 rounded-xl border border-neutral-800/90 bg-neutral-950/80 px-3.5 text-xs font-medium text-neutral-200 backdrop-blur-md transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
-              >
-                <Minimize2 className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden sm:inline">Minimize</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMinimized(true)}
+                  aria-label="Minimize call"
+                  className="flex h-11 items-center gap-2 rounded-xl border border-neutral-800/90 bg-neutral-950/80 px-3.5 text-xs font-medium text-neutral-200 backdrop-blur-md transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+                >
+                  <Minimize2 className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Minimize</span>
+                </button>
+                {canOsPip && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleOsPip()}
+                    title="Float over other apps"
+                    aria-label={inOsPip ? "Exit floating window" : "Float call over other apps"}
+                    aria-pressed={inOsPip}
+                    className={cn(
+                      "flex h-11 w-11 items-center justify-center rounded-xl border backdrop-blur-md transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer",
+                      inOsPip
+                        ? "border-white bg-white text-black"
+                        : "border-neutral-800/90 bg-neutral-950/80 text-neutral-200 hover:border-neutral-700 hover:bg-neutral-900 hover:text-white",
+                    )}
+                  >
+                    <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
 
-              {/* Center: Call timestamp only (no green dot) */}
+              {/* Center: Call timestamp only */}
               <div className="flex items-center gap-1.5 rounded-full border border-neutral-800/80 bg-neutral-950/80 px-3.5 py-1.5 backdrop-blur-md">
                 <span
                   className={cn(
@@ -1903,7 +2298,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               </div>
             </header>
 
-            {/* Browser Autoplay Audio Fallback Prompt (only shown if OS blocked audio) */}
             {audioBlocked && remoteAudioStream && (
               <div className="relative z-20 flex justify-center px-4">
                 <button
@@ -1924,7 +2318,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               }}
               className="relative z-20 flex flex-col items-center gap-4 px-4 sm:px-6"
             >
-              {/* Corner PiP Preview */}
               {pipVisible && pipStream && (
                 <div className="self-end">
                   <button

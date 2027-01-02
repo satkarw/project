@@ -15,6 +15,7 @@ import {
   ImagePlus,
   Loader2,
   Phone,
+  PhoneMissed,
   Search,
   Send,
   Trash2,
@@ -30,6 +31,11 @@ import { PushNotificationsControl } from "@/components/PushNotificationsControl"
 import { ShareModal } from "@/components/ShareModal";
 import { getSupabaseBrowser } from "@/lib/supabase/client";
 import { compressImageToWebp, validateImageFile } from "@/lib/media";
+import {
+  describeCallLogPreview,
+  formatCallLogDuration,
+  parseCallLog,
+} from "@/lib/call-log";
 import { sendPushEvent } from "@/lib/push";
 import type { DirectMessage, MessageReaction, Profile } from "@/lib/supabase/types";
 import { cn, formatChatDivider, formatRelativeTime } from "@/lib/utils";
@@ -82,10 +88,12 @@ const cacheThread = (uid: string, peerId: string, list: LocalMessage[]) => {
 function MessagesInner() {
   const { user, openAuthModal, markDmsSeen, toast } = useApp();
   const {
+    activeCallId,
     status: callStatus,
     peer: callPeer,
     statusText: callStatusText,
     startCall,
+    answerCall,
     setMinimized: setCallMinimized,
   } = useCall();
   const params = useSearchParams();
@@ -743,6 +751,16 @@ function MessagesInner() {
     );
   }
 
+  const seenCallEvents = new Set<string>();
+  const visibleMessages = messages.filter((item) => {
+    const log = parseCallLog(item.body);
+    if (!log) return true;
+    const key = `${log.callId}:${log.event}`;
+    if (seenCallEvents.has(key)) return false;
+    seenCallEvents.add(key);
+    return true;
+  });
+
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full">
       <header className="shrink-0 border-b border-neutral-800 px-4 py-3 flex items-center justify-between bg-black">
@@ -932,24 +950,174 @@ function MessagesInner() {
                     Say hi to {active.ghost_name}.
                   </p>
                 ) : (
-                  messages.map((m, idx) => {
-                    const mine = m.sender_id === user.id;
-                    const isLatest = idx === messages.length - 1;
-                    const isLatestMine =
-                      mine &&
-                      !messages.slice(idx + 1).some((next) => next.sender_id === user.id);
-                    const status = m.status ?? (isLatestMine ? "sent" : undefined);
-                    const showStatus =
-                      mine && (isLatestMine || status === "sending" || status === "failed");
-                    const showTime = isLatest || revealedId === m.id;
-                    const prev = messages[idx - 1];
+                  visibleMessages.map((m, idx) => {
+                    const callLog = parseCallLog(m.body);
+                    const prev = visibleMessages[idx - 1];
                     const showDivider =
                       !prev ||
                       new Date(m.created_at).getTime() - new Date(prev.created_at).getTime() >=
                         CHAT_GAP_MS;
+
+                    if (callLog) {
+                      const isCaller = callLog.callerId === user.id;
+                      const callerLabel = isCaller ? "You" : active.ghost_name;
+                      const isVideo = callLog.mode === "video";
+                      const CallIcon = isVideo ? Video : Phone;
+                      const isLiveIncoming =
+                        callLog.event === "started" &&
+                        callStatus === "incoming" &&
+                        activeCallId === callLog.callId;
+
+                      return (
+                        <div key={m.id} id={`dm-msg-${m.id}`} className="relative">
+                          {showDivider && (
+                            <div className="my-4 text-center text-[11px] font-medium text-neutral-500">
+                              {formatChatDivider(m.created_at)}
+                            </div>
+                          )}
+
+                          {callLog.event === "started" ? (
+                            <div className="my-2 flex flex-col items-center justify-center gap-1.5 text-center">
+                              <div className="inline-flex items-center gap-2 rounded-full border border-neutral-800/80 bg-neutral-950/80 px-3 py-1 text-xs text-neutral-400">
+                                <CallIcon className="h-3.5 w-3.5 text-neutral-400 shrink-0" aria-hidden="true" />
+                                <span>
+                                  {callerLabel} started {isVideo ? "a video call" : "an audio call"}
+                                </span>
+                                <span className="text-[10px] text-neutral-500">
+                                  {formatRelativeTime(m.created_at)}
+                                </span>
+                                {isLiveIncoming && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void answerCall(false)}
+                                    className="ml-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-black hover:bg-neutral-200 transition cursor-pointer"
+                                  >
+                                    Join
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ) : callLog.event === "ended" ? (
+                            <div className="my-2 flex justify-center">
+                              <div className="flex w-full max-w-[18.5rem] items-center justify-between gap-3 rounded-2xl border border-neutral-800/90 bg-neutral-950 px-3.5 py-2.5">
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span
+                                    aria-hidden="true"
+                                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-neutral-800 bg-neutral-900 text-neutral-200"
+                                  >
+                                    <CallIcon className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0 text-left">
+                                    <p className="truncate text-xs sm:text-[13px] font-medium text-neutral-100">
+                                      {isVideo ? "Video call ended" : "Audio call ended"}
+                                    </p>
+                                    <p className="text-[11px] font-mono tabular-nums text-neutral-400">
+                                      {formatCallLogDuration(callLog.durationSec)}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={callStatus !== "idle"}
+                                  onClick={() =>
+                                    void startCall(
+                                      {
+                                        id: active.id,
+                                        ghost_name: active.ghost_name,
+                                        avatar_url: active.avatar_url,
+                                      },
+                                      callLog.mode,
+                                    )
+                                  }
+                                  className="shrink-0 rounded-xl border border-neutral-800 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-200 transition hover:border-neutral-700 hover:bg-neutral-800 hover:text-white disabled:opacity-40 cursor-pointer"
+                                >
+                                  Call
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            /* Missed call card */
+                            <div className="my-2 flex justify-center">
+                              <div
+                                className={cn(
+                                  "flex w-full max-w-[18.5rem] items-center justify-between gap-3 rounded-2xl border bg-neutral-950 px-3.5 py-2.5",
+                                  !isCaller ? "border-rose-500/25" : "border-neutral-800/90",
+                                )}
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span
+                                    aria-hidden="true"
+                                    className={cn(
+                                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-full border",
+                                      !isCaller
+                                        ? "border-rose-500/30 bg-rose-500/15 text-rose-400"
+                                        : "border-neutral-800 bg-neutral-900 text-neutral-400",
+                                    )}
+                                  >
+                                    <PhoneMissed className="h-4 w-4" />
+                                  </span>
+                                  <div className="min-w-0 text-left">
+                                    <p
+                                      className={cn(
+                                        "truncate text-xs sm:text-[13px]",
+                                        !isCaller
+                                          ? "font-semibold text-rose-100"
+                                          : "font-medium text-neutral-200",
+                                      )}
+                                    >
+                                      {isVideo ? "Missed video call" : "Missed audio call"}
+                                    </p>
+                                    <p className="text-[11px] text-neutral-500">
+                                      {isCaller
+                                        ? `No answer · ${formatRelativeTime(m.created_at)}`
+                                        : formatRelativeTime(m.created_at)}
+                                    </p>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={callStatus !== "idle"}
+                                  onClick={() =>
+                                    void startCall(
+                                      {
+                                        id: active.id,
+                                        ghost_name: active.ghost_name,
+                                        avatar_url: active.avatar_url,
+                                      },
+                                      callLog.mode,
+                                    )
+                                  }
+                                  className={cn(
+                                    "shrink-0 rounded-xl px-3 py-1.5 text-xs transition disabled:opacity-40 cursor-pointer",
+                                    !isCaller
+                                      ? "bg-white font-semibold text-black hover:bg-neutral-200"
+                                      : "border border-neutral-800 bg-neutral-900 font-medium text-neutral-200 hover:border-neutral-700 hover:bg-neutral-800 hover:text-white",
+                                  )}
+                                >
+                                  {!isCaller ? "Call back" : "Call"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+
+                    const mine = m.sender_id === user.id;
+                    const isLatest = idx === visibleMessages.length - 1;
+                    const isLatestMine =
+                      mine &&
+                      !visibleMessages
+                        .slice(idx + 1)
+                        .some((next) => next.sender_id === user.id && !parseCallLog(next.body));
+                    const status = m.status ?? (isLatestMine ? "sent" : undefined);
+                    const showStatus =
+                      mine && (isLatestMine || status === "sending" || status === "failed");
+                    const showTime = isLatest || revealedId === m.id;
                     const replied = m.reply_to_id
                       ? messages.find((x) => x.id === m.reply_to_id)
                       : undefined;
+                    const repliedLog = replied ? parseCallLog(replied.body) : null;
                     const isPressing = pressingId === m.id;
                     const isFlashing = flashId === m.id;
                     const swipeDx = swipe?.id === m.id ? swipe.dx : 0;
@@ -1000,7 +1168,9 @@ function MessagesInner() {
                               )}
                             >
                               <span className="truncate">
-                                {replied.body || (replied.image_url ? "Photo" : "Message")}
+                                {repliedLog
+                                  ? describeCallLogPreview(repliedLog, user.id)
+                                  : replied.body || (replied.image_url ? "Photo" : "Message")}
                               </span>
                             </button>
                           )}
