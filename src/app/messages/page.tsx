@@ -14,12 +14,15 @@ import {
   Forward,
   ImagePlus,
   Loader2,
+  Phone,
   Search,
   Send,
   Trash2,
+  Video,
   X,
 } from "lucide-react";
 import { useApp } from "@/components/AppProvider";
+import { useCall } from "@/components/CallProvider";
 import { Avatar } from "@/components/Avatar";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { LazyImage } from "@/components/LazyImage";
@@ -78,6 +81,12 @@ const cacheThread = (uid: string, peerId: string, list: LocalMessage[]) => {
 
 function MessagesInner() {
   const { user, openAuthModal, markDmsSeen, toast } = useApp();
+  const {
+    status: callStatus,
+    peer: callPeer,
+    startCall,
+    setMinimized: setCallMinimized,
+  } = useCall();
   const params = useSearchParams();
   const toParam = params.get("to");
 
@@ -761,7 +770,53 @@ function MessagesInner() {
           </h1>
         </div>
         {active ? (
-          <span className="hidden sm:inline text-xs text-neutral-500">Live 1:1</span>
+          callStatus !== "idle" && callPeer?.id === active.id ? (
+            <button
+              type="button"
+              onClick={() => setCallMinimized(false)}
+              className="flex h-9 items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer shrink-0"
+            >
+              <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span>Return to call</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  void startCall(
+                    {
+                      id: active.id,
+                      ghost_name: active.ghost_name,
+                      avatar_url: active.avatar_url,
+                    },
+                    "audio",
+                  )
+                }
+                aria-label={`Voice call ${active.ghost_name}`}
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-800 bg-neutral-950 text-neutral-300 transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+              >
+                <Phone className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void startCall(
+                    {
+                      id: active.id,
+                      ghost_name: active.ghost_name,
+                      avatar_url: active.avatar_url,
+                    },
+                    "video",
+                  )
+                }
+                aria-label={`Video call ${active.ghost_name}`}
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-800 bg-neutral-950 text-neutral-300 transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+              >
+                <Video className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )
         ) : (
           <PushNotificationsControl />
         )}
@@ -835,12 +890,17 @@ function MessagesInner() {
                     >
                       {c.ghost_name}
                     </span>
-                    {isUnread && (
+                    {callStatus !== "idle" && callPeer?.id === c.id ? (
+                      <span
+                        className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0"
+                        aria-label="In active call"
+                      />
+                    ) : isUnread ? (
                       <span
                         className="h-2 w-2 rounded-full bg-rose-500 shrink-0"
                         aria-label="Unread message"
                       />
-                    )}
+                    ) : null}
                   </button>
                 );
               })

@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AppProvider } from "@/components/AppProvider";
 import { AppShell } from "@/components/AppShell";
+import { CallProvider } from "@/components/CallProvider";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,7 +42,9 @@ export default function RootLayout({
     <html lang="en" className="dark">
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased bg-black text-neutral-100 min-h-screen`}>
         <AppProvider>
-          <AppShell>{children}</AppShell>
+          <CallProvider>
+            <AppShell>{children}</AppShell>
+          </CallProvider>
         </AppProvider>
       </body>
     </html>

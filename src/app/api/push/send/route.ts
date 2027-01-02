@@ -6,7 +6,8 @@ export const runtime = "nodejs";
 
 type PushRequestBody =
   | { kind: "message"; recordId: string }
-  | { kind: "notification"; recordId: string };
+  | { kind: "notification"; recordId: string }
+  | { kind: "call"; recipientId: string; mode: "audio" | "video" };
 
 interface SubscriptionRow {
   id: string;
@@ -71,18 +72,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Invalid JSON" }, { status: 400 });
   }
 
-  if (
-    !body ||
-    (body.kind !== "message" && body.kind !== "notification") ||
-    typeof body.recordId !== "string" ||
-    !body.recordId
-  ) {
+  const validStandard =
+    (body?.kind === "message" || body?.kind === "notification") &&
+    typeof body.recordId === "string" &&
+    body.recordId.length > 0;
+  const validCall =
+    body?.kind === "call" &&
+    typeof body.recipientId === "string" &&
+    body.recipientId.length > 0 &&
+    (body.mode === "audio" || body.mode === "video");
+
+  if (!validStandard && !validCall) {
     return NextResponse.json({ ok: false, error: "Invalid payload" }, { status: 400 });
   }
 
   let recipientId: string | null = null;
   let pushPayload: {
-    kind: "message" | "notification";
+    kind: "message" | "notification" | "call";
     title: string;
     body: string;
     icon: string;
@@ -93,7 +99,30 @@ export async function POST(req: Request) {
     url: string;
   } | null = null;
 
-  if (body.kind === "message") {
+  if (body.kind === "call") {
+    if (body.recipientId === caller.id) {
+      return NextResponse.json({ ok: false, error: "Forbidden" }, { status: 403 });
+    }
+
+    const { data: sender } = await admin
+      .from("profiles")
+      .select("ghost_name, avatar_url")
+      .eq("id", caller.id)
+      .maybeSingle();
+
+    const senderName = sender?.ghost_name ?? "Someone";
+    recipientId = body.recipientId;
+    pushPayload = {
+      kind: "call",
+      title: senderName,
+      body: body.mode === "video" ? "Incoming video call" : "Incoming voice call",
+      icon: sender?.avatar_url || "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: `call:${caller.id}`,
+      renotify: true,
+      url: `/messages?to=${encodeURIComponent(senderName)}`,
+    };
+  } else if (body.kind === "message") {
     const { data: msg } = await admin
       .from("messages")
       .select("id, sender_id, recipient_id, body, image_url")

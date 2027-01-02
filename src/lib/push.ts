@@ -144,3 +144,23 @@ export function sendPushEvent(kind: "message" | "notification", recordId: string
     });
   });
 }
+
+export function sendCallPushEvent(recipientId: string, mode: "audio" | "video"): void {
+  const supabase = getSupabaseBrowser();
+  if (!supabase || !recipientId) return;
+
+  void supabase.auth.getSession().then(({ data }) => {
+    const token = data.session?.access_token;
+    if (!token) return;
+    void fetch("/api/push/send", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ kind: "call", recipientId, mode }),
+    }).catch(() => {
+      // Never block or break UX if push delivery fails
+    });
+  });
+}
