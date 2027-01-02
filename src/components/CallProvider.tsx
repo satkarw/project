@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -137,6 +138,7 @@ interface CallContextValue {
   mode: CallMode;
   peer: CallPeer | null;
   minimized: boolean;
+  statusText: string;
   startCall: (target: CallPeer, mode: CallMode) => Promise<void>;
   answerCall: (audioOnly?: boolean) => Promise<void>;
   declineCall: () => void;
@@ -222,8 +224,10 @@ function StreamVideo({
 
 export function CallProvider({ children }: { children: React.ReactNode }) {
   const { user, profile, toast } = useApp();
+  const userId = user?.id ?? null;
   const dialogTitleId = useId();
 
+  const [mounted, setMounted] = useState(false);
   const [status, setStatus] = useState<CallStatus>("idle");
   const [mode, setMode] = useState<CallMode>("audio");
   const [peer, setPeer] = useState<CallPeer | null>(null);
@@ -242,7 +246,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [localVideoStream, setLocalVideoStream] = useState<MediaStream | null>(null);
   const [remoteVideoStream, setRemoteVideoStream] = useState<MediaStream | null>(null);
   const [remoteAudioStream, setRemoteAudioStream] = useState<MediaStream | null>(null);
-  const [localAudioTrackState, setLocalAudioTrackState] = useState<MediaStreamTrack | null>(null);
   const [remoteAudioTrackState, setRemoteAudioTrackState] = useState<MediaStreamTrack | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -250,11 +253,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [canScreenShare, setCanScreenShare] = useState(false);
   const [canFlipCamera, setCanFlipCamera] = useState(false);
   const [facingModeUI, setFacingModeUI] = useState<"user" | "environment">("user");
+  const [switchingCamera, setSwitchingCamera] = useState(false);
 
   const sessionRef = useRef<SessionRuntime>(createEmptySession());
   const outboundRef = useRef<OutboundHandle | null>(null);
   const remoteAudioElRef = useRef<HTMLAudioElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const dragAreaRef = useRef<HTMLDivElement>(null);
+  const flippingRef = useRef(false);
+  const pipDraggedRef = useRef(false);
 
   const ringTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inviteIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -264,28 +271,31 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const clockIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const connectedAtRef = useRef<number | null>(null);
 
-  // Detect screen share & camera flip capabilities asynchronously after hydration
-  useEffect(() => {
+  const refreshCameraCapabilities = useCallback(async () => {
     if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
     const hasDisplayMedia = typeof navigator.mediaDevices.getDisplayMedia === "function";
+    const mobileUA = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
     const coarse = window.matchMedia("(pointer: coarse)").matches;
-
-    const detect = async () => {
-      let multiCam = coarse;
-      try {
-        const devices = (await navigator.mediaDevices.enumerateDevices?.()) ?? [];
-        if (devices.filter((d) => d.kind === "videoinput").length > 1) {
-          multiCam = true;
-        }
-      } catch {
-        // Ignore device enumeration errors
+    let multiCam = coarse || mobileUA;
+    try {
+      const devices = (await navigator.mediaDevices.enumerateDevices?.()) ?? [];
+      if (devices.filter((d) => d.kind === "videoinput").length > 1) {
+        multiCam = true;
       }
-      setCanScreenShare(hasDisplayMedia);
-      setCanFlipCamera(multiCam);
-    };
-
-    void detect();
+    } catch {
+      // Ignore device enumeration errors
+    }
+    setCanScreenShare(hasDisplayMedia);
+    setCanFlipCamera(multiCam);
   }, []);
+
+  useEffect(() => {
+    const init = async () => {
+      await refreshCameraCapabilities();
+      setMounted(true);
+    };
+    void init();
+  }, [refreshCameraCapabilities]);
 
   // Attach persistent remote audio stream outside the modal so minimizing never interrupts audio
   useEffect(() => {
@@ -417,6 +427,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const cleanupCall = useCallback(
     (previousPeerId?: string) => {
       clearTimers();
+      flippingRef.current = false;
       const s = sessionRef.current;
 
       if (s.localAudioTrack) {
@@ -447,12 +458,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setPeer(null);
       setMinimized(false);
       setSwappedFeeds(false);
+      setSwitchingCamera(false);
       setLocalMedia({ audioEnabled: true, videoEnabled: false, screenSharing: false });
       setPeerMedia({ audioEnabled: true, videoEnabled: false, screenSharing: false });
       setLocalVideoStream(null);
       setRemoteVideoStream(null);
       setRemoteAudioStream(null);
-      setLocalAudioTrackState(null);
       setRemoteAudioTrackState(null);
       setReconnecting(false);
       setAudioBlocked(false);
@@ -472,17 +483,17 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   const broadcastLocalMediaState = useCallback(() => {
     const s = sessionRef.current;
-    if (!user || !s.callId || !s.peer) return;
+    if (!userId || !s.callId || !s.peer) return;
     void sendSignal(s.peer.id, {
       type: "media-state",
       callId: s.callId,
-      from: user.id,
+      from: userId,
       to: s.peer.id,
       audioEnabled: s.audioEnabled,
       videoEnabled: s.videoEnabled,
       screenSharing: s.screenSharing,
     });
-  }, [sendSignal, user]);
+  }, [sendSignal, userId]);
 
   const startCallClock = useCallback(() => {
     if (connectedAtRef.current !== null) return;
@@ -498,7 +509,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const attemptIceRestart = useCallback(async () => {
     const s = sessionRef.current;
     if (
-      !user ||
+      !userId ||
       !s.pc ||
       !s.callId ||
       !s.peer ||
@@ -515,7 +526,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       await sendSignal(s.peer.id, {
         type: "offer",
         callId: s.callId,
-        from: user.id,
+        from: userId,
         to: s.peer.id,
         sdp: s.pc.localDescription ?? offer,
         iceRestart: true,
@@ -523,7 +534,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Recovery will fall back to hardFailTimer if ICE restart cannot negotiate
     }
-  }, [sendSignal, user]);
+  }, [sendSignal, userId]);
 
   const buildPeerConnection = useCallback(
     (callId: string, peerId: string): RTCPeerConnection => {
@@ -533,12 +544,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       });
 
       pc.onicecandidate = (event) => {
-        if (!event.candidate || !user) return;
+        if (!event.candidate || !userId) return;
         if (sessionRef.current.callId !== callId) return;
         void sendSignal(peerId, {
           type: "ice",
           callId,
-          from: user.id,
+          from: userId,
           to: peerId,
           candidate: event.candidate.toJSON(),
         });
@@ -615,11 +626,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               hardFailTimerRef.current = null;
               if (sessionRef.current.callId === callId) {
                 const targetId = sessionRef.current.peer?.id;
-                if (user && targetId) {
+                if (userId && targetId) {
                   void sendSignal(targetId, {
                     type: "hangup",
                     callId,
-                    from: user.id,
+                    from: userId,
                     to: targetId,
                   });
                 }
@@ -643,7 +654,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       sendSignal,
       startCallClock,
       toast,
-      user,
+      userId,
     ],
   );
 
@@ -677,6 +688,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               }
             : false,
         });
+        if (wantsVideo) {
+          void refreshCameraCapabilities();
+        }
         return {
           audioTrack: stream.getAudioTracks()[0],
           videoTrack: stream.getVideoTracks()[0] ?? null,
@@ -704,16 +718,16 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
     },
-    [toast],
+    [refreshCameraCapabilities, toast],
   );
 
   const startCall = useCallback(
     async (target: CallPeer, requestedMode: CallMode) => {
-      if (!user || !profile) {
+      if (!userId || !profile) {
         toast("Sign in to start a call.", "info");
         return;
       }
-      if (target.id === user.id) return;
+      if (target.id === userId) return;
 
       const current = sessionRef.current;
       if (current.status !== "idle") {
@@ -758,17 +772,16 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         videoEnabled: effectiveMode === "video",
         screenSharing: false,
       });
-      setLocalAudioTrackState(media.audioTrack);
       setLocalVideoStream(media.videoTrack ? new MediaStream([media.videoTrack]) : null);
 
       const invitePayload: CallSignal = {
         type: "invite",
         callId,
-        from: user.id,
+        from: userId,
         to: target.id,
         mode: effectiveMode,
         caller: {
-          id: user.id,
+          id: userId,
           ghost_name: profile.ghost_name,
           avatar_url: profile.avatar_url,
         },
@@ -796,7 +809,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           void sendSignal(target.id, {
             type: "cancel",
             callId,
-            from: user.id,
+            from: userId,
             to: target.id,
           });
           cleanupCall(target.id);
@@ -804,13 +817,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       }, RING_TIMEOUT_MS);
     },
-    [acquireLocalMedia, cleanupCall, profile, sendSignal, toast, user],
+    [acquireLocalMedia, cleanupCall, profile, sendSignal, toast, userId],
   );
 
   const answerCall = useCallback(
     async (audioOnly = false) => {
       const s = sessionRef.current;
-      if (!user || s.status !== "incoming" || !s.callId || !s.peer) return;
+      if (!userId || s.status !== "incoming" || !s.callId || !s.peer) return;
 
       if (incomingStaleTimerRef.current) {
         clearTimeout(incomingStaleTimerRef.current);
@@ -844,7 +857,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setStatus("connecting");
       setMinimized(false);
       setLocalMedia({ audioEnabled: true, videoEnabled: hasVideo, screenSharing: false });
-      setLocalAudioTrackState(media.audioTrack);
       setLocalVideoStream(media.videoTrack ? new MediaStream([media.videoTrack]) : null);
 
       // Unlock remote audio element right inside the user click gesture
@@ -853,43 +865,44 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       await sendSignal(target.id, {
         type: "accept",
         callId,
-        from: user.id,
+        from: userId,
         to: target.id,
         audioEnabled: true,
         videoEnabled: hasVideo,
       });
     },
-    [acquireLocalMedia, buildPeerConnection, sendSignal, unlockRemoteAudio, user],
+    [acquireLocalMedia, buildPeerConnection, sendSignal, unlockRemoteAudio, userId],
   );
 
   const declineCall = useCallback(() => {
     const s = sessionRef.current;
-    if (!user || s.status !== "incoming" || !s.callId || !s.peer) return;
+    if (!userId || s.status !== "incoming" || !s.callId || !s.peer) return;
     const targetId = s.peer.id;
     const callId = s.callId;
     void sendSignal(targetId, {
       type: "decline",
       callId,
-      from: user.id,
+      from: userId,
       to: targetId,
     });
     cleanupCall(targetId);
-  }, [cleanupCall, sendSignal, user]);
+  }, [cleanupCall, sendSignal, userId]);
 
   const endCall = useCallback(() => {
     const s = sessionRef.current;
-    if (!user || s.status === "idle" || !s.callId || !s.peer) return;
+    if (!userId || s.status === "idle" || !s.callId || !s.peer) return;
     const targetId = s.peer.id;
     const callId = s.callId;
-    const signalType = s.status === "outgoing" ? "cancel" : s.status === "incoming" ? "decline" : "hangup";
+    const signalType =
+      s.status === "outgoing" ? "cancel" : s.status === "incoming" ? "decline" : "hangup";
     void sendSignal(targetId, {
       type: signalType,
       callId,
-      from: user.id,
+      from: userId,
       to: targetId,
     });
     cleanupCall(targetId);
-  }, [cleanupCall, sendSignal, user]);
+  }, [cleanupCall, sendSignal, userId]);
 
   const toggleMute = useCallback(() => {
     const s = sessionRef.current;
@@ -905,7 +918,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     const s = sessionRef.current;
     if (s.status === "idle") return;
 
-    // Turning off active camera (or stopping screen share via camera button)
+    // Turning off active camera
     if (s.videoEnabled && !s.screenSharing) {
       s.videoEnabled = false;
       if (s.videoSender) {
@@ -936,7 +949,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       const nextTrack = stream.getVideoTracks()[0];
       if (!nextTrack) return;
 
-      // Verify call didn't end while camera initialized
       if (sessionRef.current.callId !== s.callId || sessionRef.current.status === "idle") {
         nextTrack.stop();
         return;
@@ -956,6 +968,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       s.screenSharing = false;
       s.mode = "video";
 
+      void refreshCameraCapabilities();
       setMode("video");
       setLocalVideoStream(new MediaStream([nextTrack]));
       setLocalMedia((prev) => ({ ...prev, videoEnabled: true, screenSharing: false }));
@@ -963,69 +976,147 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       toast(describeMediaError(err, true), "error");
     }
-  }, [broadcastLocalMediaState, toast]);
+  }, [broadcastLocalMediaState, refreshCameraCapabilities, toast]);
 
   const flipCamera = useCallback(async () => {
     const s = sessionRef.current;
-    if (s.status === "idle" || !s.videoEnabled || s.screenSharing) return;
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
+    if (
+      flippingRef.current ||
+      s.status === "idle" ||
+      !s.videoEnabled ||
+      s.screenSharing ||
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
 
+    flippingRef.current = true;
+    setSwitchingCamera(true);
+
+    const activeCallId = s.callId;
+    const prevTrack = s.localVideoTrack;
+    const prevFacing = s.facingMode;
+    const prevDeviceId = prevTrack?.getSettings?.().deviceId;
     const nextFacing: "user" | "environment" =
-      s.facingMode === "user" ? "environment" : "user";
+      prevFacing === "user" ? "environment" : "user";
 
     try {
-      // Check if multiple desktop videoinput devices exist when facingMode doesn't switch
+      // Enumerate available video inputs while permission is active
       const devices = (await navigator.mediaDevices.enumerateDevices?.()) ?? [];
       const videoInputs = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
-      const currentDeviceId = s.localVideoTrack?.getSettings?.().deviceId;
-      let videoConstraints: MediaTrackConstraints = {
-        facingMode: { ideal: nextFacing },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      };
 
-      if (
-        videoInputs.length > 1 &&
-        currentDeviceId &&
-        !window.matchMedia("(pointer: coarse)").matches
-      ) {
-        const idx = videoInputs.findIndex((d) => d.deviceId === currentDeviceId);
-        const nextDevice = videoInputs[(idx + 1) % videoInputs.length];
-        if (nextDevice) {
-          videoConstraints = {
-            deviceId: { exact: nextDevice.deviceId },
+      // Mobile camera HALs (Android Chrome / iOS Safari) hold an exclusive hardware lock
+      // on the active lens; detach and stop the current track BEFORE opening the opposite lens.
+      if (s.videoSender) {
+        await s.videoSender.replaceTrack(null).catch(() => {});
+      }
+      if (prevTrack) {
+        prevTrack.onended = null;
+        prevTrack.stop();
+      }
+
+      let stream: MediaStream | null = null;
+
+      // 1. Try exact facingMode first so mobile browsers never silently stay on the front lens
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { exact: nextFacing },
             width: { ideal: 1280 },
             height: { ideal: 720 },
-          };
+          },
+          audio: false,
+        });
+      } catch {
+        stream = null;
+      }
+
+      // 2. Fallback: pick an alternate videoinput deviceId (preferring matching back/front label)
+      if (!stream && videoInputs.length > 1) {
+        const candidates = prevDeviceId
+          ? videoInputs.filter((d) => d.deviceId !== prevDeviceId)
+          : videoInputs;
+        const labelPattern =
+          nextFacing === "environment"
+            ? /back|rear|environment|world/i
+            : /front|user|selfie|facetime/i;
+        const preferred =
+          candidates.find((d) => labelPattern.test(d.label)) ?? candidates[0];
+
+        if (preferred) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                deviceId: { exact: preferred.deviceId },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+              audio: false,
+            });
+          } catch {
+            stream = null;
+          }
         }
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraints,
-        audio: false,
-      });
-      const nextTrack = stream.getVideoTracks()[0];
-      if (!nextTrack) return;
+      // 3. Fallback: non-exact facingMode hint
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: nextFacing,
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          stream = null;
+        }
+      }
 
-      if (sessionRef.current.callId !== s.callId || sessionRef.current.status === "idle") {
+      // 4. Safety recovery: restore previous camera so the user never loses video
+      let resolvedFacing: "user" | "environment" = nextFacing;
+      if (!stream) {
+        resolvedFacing = prevFacing;
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: prevFacing,
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+        toast("No second camera available on this device.", "info");
+      }
+
+      const nextTrack = stream.getVideoTracks()[0];
+      if (!nextTrack) throw new Error("No video track returned");
+
+      if (sessionRef.current.callId !== activeCallId || sessionRef.current.status === "idle") {
         nextTrack.stop();
         return;
       }
 
-      const prevTrack = s.localVideoTrack;
+      const reportedFacing = nextTrack.getSettings?.().facingMode;
+      if (reportedFacing === "environment" || reportedFacing === "user") {
+        resolvedFacing = reportedFacing;
+      }
+
       if (s.videoSender) {
         await s.videoSender.replaceTrack(nextTrack);
       }
-      if (prevTrack) {
-        prevTrack.stop();
-      }
 
       s.localVideoTrack = nextTrack;
-      s.facingMode = nextFacing;
-      setFacingModeUI(nextFacing);
+      s.facingMode = resolvedFacing;
+      setFacingModeUI(resolvedFacing);
       setLocalVideoStream(new MediaStream([nextTrack]));
     } catch {
       toast("Could not switch camera.", "error");
+    } finally {
+      flippingRef.current = false;
+      setSwitchingCamera(false);
     }
   }, [toast]);
 
@@ -1100,25 +1191,24 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
   }, [broadcastLocalMediaState]);
 
-  // Persistent personal signaling inbox channel
+  // Persistent personal signaling inbox channel (keyed on stable userId so route changes/token refreshes never disrupt calls)
   useEffect(() => {
     const supabase = getSupabaseBrowser();
-    if (!supabase || !user) return;
+    if (!supabase || !userId) return;
 
     const handleIncomingSignal = async (signal: CallSignal) => {
-      if (!signal || signal.to !== user.id || signal.from === user.id) return;
+      if (!signal || signal.to !== userId || signal.from === userId) return;
       const s = sessionRef.current;
 
       switch (signal.type) {
         case "invite": {
-          // Ignore duplicate invite heartbeats for the same active incoming call
           if (s.callId === signal.callId) return;
 
           if (s.status !== "idle") {
             await sendSignal(signal.from, {
               type: "busy",
               callId: signal.callId,
-              from: user.id,
+              from: userId,
               to: signal.from,
             });
             return;
@@ -1225,7 +1315,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             await sendSignal(s.peer.id, {
               type: "offer",
               callId: signal.callId,
-              from: user.id,
+              from: userId,
               to: s.peer.id,
               sdp: pc.localDescription ?? offer,
             });
@@ -1274,7 +1364,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             await sendSignal(s.peer.id, {
               type: "answer",
               callId: signal.callId,
-              from: user.id,
+              from: userId,
               to: s.peer.id,
               sdp: s.pc.localDescription ?? answer,
             });
@@ -1335,7 +1425,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
 
     const inboxChannel = supabase
-      .channel(`call-signal:${user.id}`, {
+      .channel(`call-signal:${userId}`, {
         config: { broadcast: { self: false } },
       })
       .on("broadcast", { event: "signal" }, ({ payload }) => {
@@ -1351,7 +1441,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         void sendSignal(s.peer.id, {
           type: signalType,
           callId: s.callId,
-          from: user.id,
+          from: userId,
           to: s.peer.id,
         });
         s.localAudioTrack?.stop();
@@ -1372,23 +1462,19 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     cleanupCall,
     sendSignal,
     toast,
-    user,
+    userId,
   ]);
 
   // Clean up active call if user signs out
   useEffect(() => {
-    if (!user && sessionRef.current.status !== "idle") {
+    if (!userId && sessionRef.current.status !== "idle") {
       cleanupCall();
     }
-  }, [cleanupCall, user]);
+  }, [cleanupCall, userId]);
 
   const remoteLevel = useAudioLevel(
     remoteAudioTrackState,
     status === "connected" && peerMedia.audioEnabled && !peerMedia.videoEnabled,
-  );
-  const localLevel = useAudioLevel(
-    localAudioTrackState,
-    status === "connected" && localMedia.audioEnabled && !localMedia.videoEnabled,
   );
 
   const hasRemoteVideo =
@@ -1422,6 +1508,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const pipStream = showSwapMode ? remoteVideoStream : localVideoStream;
   const pipMirrored = showSwapMode ? false : localMirrored;
 
+  // Minimized floating PiP video selection (like Instagram / WhatsApp)
+  const miniHasVideo = hasRemoteVideo || hasLocalVideo;
+  const miniMainStream = hasRemoteVideo ? remoteVideoStream : localVideoStream;
+  const miniMainMirrored = hasRemoteVideo ? false : localMirrored;
+  const miniMainContain = hasRemoteVideo ? peerMedia.screenSharing : localMedia.screenSharing;
+
   const statusText =
     status === "outgoing"
       ? "Calling…"
@@ -1431,25 +1523,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           ? "Reconnecting…"
           : formatCallDuration(elapsedSeconds);
 
-  return (
-    <CallContext.Provider
-      value={{
-        status,
-        mode,
-        peer,
-        minimized,
-        startCall,
-        answerCall,
-        declineCall,
-        endCall,
-        setMinimized,
-      }}
-    >
-      {children}
+  const isMinimizedVisible =
+    minimized &&
+    Boolean(peer) &&
+    (status === "outgoing" || status === "connecting" || status === "connected");
 
-      {/* Persistent audio sink outside <dialog> so minimizing/expanding never drops voice */}
-      <audio ref={remoteAudioElRef} autoPlay playsInline className="hidden" />
-
+  const floatingOverlays = (
+    <>
       {/* Incoming Call Floating Card (non-blocking across all routes) */}
       <AnimatePresence>
         {status === "incoming" && peer && (
@@ -1462,28 +1542,16 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             style={{
               paddingTop: "max(0.75rem, env(safe-area-inset-top, 0px))",
             }}
-            className="pointer-events-none fixed inset-x-0 top-0 z-50 flex justify-center px-3 sm:px-4"
+            className="pointer-events-none fixed inset-x-0 top-0 z-[80] flex justify-center px-3 sm:px-4"
           >
             <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-neutral-700/90 bg-neutral-950/95 p-3.5 shadow-[0_20px_50px_rgba(0,0,0,0.75)] backdrop-blur-md">
               <div className="flex min-w-0 items-center gap-3">
-                <div className="relative shrink-0">
-                  <Avatar
-                    src={peer.avatar_url}
-                    alt={peer.ghost_name}
-                    size="md"
-                    className="h-11 w-11 ring-1 ring-neutral-700"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-neutral-950 ring-2 ring-neutral-950"
-                  >
-                    {mode === "video" ? (
-                      <Video className="h-2.5 w-2.5" strokeWidth={2.75} />
-                    ) : (
-                      <Phone className="h-2.5 w-2.5" strokeWidth={2.75} />
-                    )}
-                  </span>
-                </div>
+                <Avatar
+                  src={peer.avatar_url}
+                  alt={peer.ghost_name}
+                  size="md"
+                  className="h-11 w-11 shrink-0 ring-1 ring-neutral-700"
+                />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-white">{peer.ghost_name}</p>
                   <p className="truncate text-xs text-neutral-400">
@@ -1516,7 +1584,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => void answerCall(false)}
                   aria-label={`Answer ${mode === "video" ? "video" : "voice"} call from ${peer.ghost_name}`}
-                  className="flex h-11 items-center gap-1.5 rounded-full bg-emerald-500 px-4 text-xs font-semibold text-neutral-950 transition hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+                  className="flex h-11 items-center gap-1.5 rounded-full bg-white px-4 text-xs font-semibold text-black transition hover:bg-neutral-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
                 >
                   {mode === "video" ? (
                     <Video className="h-4 w-4" />
@@ -1531,106 +1599,177 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         )}
       </AnimatePresence>
 
-      {/* Minimized Floating Mini-Player (lets user browse or DM while staying on the call) */}
-      <AnimatePresence>
-        {minimized &&
-          peer &&
-          (status === "outgoing" || status === "connecting" || status === "connected") && (
+      {/* Instagram / WhatsApp-style Draggable Floating PiP Window (persists across Feed, Explore, Profile, DMs) */}
+      <div
+        ref={dragAreaRef}
+        className="pointer-events-none fixed inset-3 bottom-16 md:bottom-4 z-[75]"
+      >
+        <AnimatePresence>
+          {isMinimizedVisible && peer && (
             <motion.aside
-              aria-label={`Active call with ${peer.ghost_name}`}
-              initial={{ opacity: 0, y: 16, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 12, scale: 0.95 }}
-              transition={{ duration: 0.18 }}
-              className="fixed bottom-20 right-3 md:bottom-5 md:right-5 z-40 flex items-center gap-3 rounded-2xl border border-neutral-700/90 bg-neutral-950/95 p-2.5 shadow-[0_18px_48px_rgba(0,0,0,0.8)] backdrop-blur-md max-w-[calc(100vw-1.5rem)]"
+              drag
+              dragConstraints={dragAreaRef}
+              dragElastic={0.08}
+              dragMomentum={false}
+              onDragStart={() => {
+                pipDraggedRef.current = true;
+              }}
+              onDragEnd={() => {
+                setTimeout(() => {
+                  pipDraggedRef.current = false;
+                }, 80);
+              }}
+              onClick={() => {
+                if (!pipDraggedRef.current) {
+                  setMinimized(false);
+                }
+              }}
+              aria-label={`Minimized call with ${peer.ghost_name}`}
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.9 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              style={{
+                top: "max(3.25rem, env(safe-area-inset-top, 0px))",
+              }}
+              className={cn(
+                "pointer-events-auto absolute right-0 overflow-hidden rounded-2xl border border-white/15 bg-[#161920] shadow-[0_22px_55px_rgba(0,0,0,0.88)] select-none cursor-grab active:cursor-grabbing",
+                miniHasVideo
+                  ? "w-36 h-52 sm:w-44 sm:h-64"
+                  : "w-32 h-44 sm:w-36 sm:h-48",
+              )}
             >
+              {/* Full-bleed video or centered voice avatar */}
+              {miniHasVideo && miniMainStream ? (
+                <>
+                  <StreamVideo
+                    stream={miniMainStream}
+                    mirrored={miniMainMirrored}
+                    contain={miniMainContain}
+                  />
+                  {/* Soft top & bottom legibility scrims */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/70 to-transparent"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/75 to-transparent"
+                  />
+                  {/* Small corner self-view inset when both remote and local cameras are active */}
+                  {hasRemoteVideo && hasLocalVideo && localVideoStream && (
+                    <div className="pointer-events-none absolute bottom-2 right-2 h-16 w-11 overflow-hidden rounded-lg border border-white/20 bg-black shadow-lg">
+                      <StreamVideo stream={localVideoStream} mirrored={localMirrored} />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div
+                  className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-3"
+                  style={{
+                    background:
+                      "radial-gradient(circle at 50% 42%, rgba(44, 50, 64, 0.45) 0%, rgba(22, 25, 32, 0.98) 75%)",
+                  }}
+                >
+                  <div className="relative flex items-center justify-center">
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        transform: `scale(${1 + remoteLevel * 0.25})`,
+                        opacity: status === "connected" ? 0.18 + remoteLevel * 0.55 : 0.1,
+                      }}
+                      className="pointer-events-none absolute h-16 w-16 rounded-full border border-neutral-300/60 transition-[transform,opacity] duration-75"
+                    />
+                    <Avatar
+                      src={peer.avatar_url}
+                      alt={peer.ghost_name}
+                      size="md"
+                      className="relative z-10 h-14 w-14 border-neutral-700 shadow-lg"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Top-right Expand button (just like Instagram / WhatsApp PiP) */}
               <button
                 type="button"
-                onClick={() => setMinimized(false)}
-                aria-label="Return to full call screen"
-                className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMinimized(false);
+                }}
+                aria-label="Expand call"
+                className="absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
               >
-                {hasRemoteVideo ? (
-                  <StreamVideo
-                    stream={remoteVideoStream}
-                    contain={peerMedia.screenSharing}
-                  />
-                ) : (
-                  <Avatar src={peer.avatar_url} alt={peer.ghost_name} size="sm" />
-                )}
+                <Maximize2 className="h-3.5 w-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setMinimized(false)}
-                className="min-w-0 pr-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white rounded-lg"
-              >
-                <p className="truncate text-xs font-semibold text-white max-w-32">
-                  {peer.ghost_name}
-                </p>
-                <p
+              {/* Bottom-left clean call timestamp only */}
+              <div className="pointer-events-none absolute bottom-2 left-2.5 z-20 flex items-center gap-1">
+                <span
                   className={cn(
-                    "text-[11px] text-neutral-400",
-                    status === "connected" && !reconnecting && "font-mono tabular-nums text-emerald-400",
+                    "text-[11px] font-medium text-white/95 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]",
+                    status === "connected" && !reconnecting && "font-mono tabular-nums",
                   )}
                 >
                   {statusText}
-                </p>
-              </button>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  aria-pressed={!localMedia.audioEnabled}
-                  aria-label={localMedia.audioEnabled ? "Mute microphone" : "Unmute microphone"}
-                  className={cn(
-                    "flex h-10 w-10 items-center justify-center rounded-xl transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white",
-                    localMedia.audioEnabled
-                      ? "border border-neutral-800 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
-                      : "bg-white text-black",
-                  )}
-                >
-                  {localMedia.audioEnabled ? (
-                    <Mic className="h-4 w-4" />
-                  ) : (
-                    <MicOff className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMinimized(false)}
-                  aria-label="Expand call"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-neutral-800 bg-neutral-900 text-neutral-200 hover:bg-neutral-800 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                >
-                  <Maximize2 className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={endCall}
-                  aria-label="End call"
-                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-500 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                >
-                  <PhoneOff className="h-4 w-4" />
-                </button>
+                </span>
               </div>
             </motion.aside>
           )}
-      </AnimatePresence>
+        </AnimatePresence>
+      </div>
+    </>
+  );
+
+  return (
+    <CallContext.Provider
+      value={{
+        status,
+        mode,
+        peer,
+        minimized,
+        statusText,
+        startCall,
+        answerCall,
+        declineCall,
+        endCall,
+        setMinimized,
+      }}
+    >
+      {children}
+
+      {/* Persistent audio sink outside <dialog> so minimizing/expanding or switching routes never drops voice */}
+      <audio ref={remoteAudioElRef} autoPlay playsInline className="hidden" />
+
+      {/* Portal floating PiP & incoming banner directly to document.body so no route stacking context can hide them */}
+      {mounted && typeof document !== "undefined"
+        ? createPortal(floatingOverlays, document.body)
+        : null}
 
       {/* Full-Screen Darkroom Call Stage (native top-layer <dialog>) */}
       <dialog
         ref={dialogRef}
         aria-labelledby={dialogTitleId}
         onCancel={(e) => {
-          // Pressing Esc minimizes the call instead of hanging up accidentally
+          // Pressing Esc or mobile back gesture minimizes the call instead of hanging up
           e.preventDefault();
           setMinimized(true);
+        }}
+        onClose={() => {
+          // Guarantee mobile hardware back gestures that force-close <dialog> transition cleanly to minimized PiP
+          if (sessionRef.current.status !== "idle") {
+            setMinimized(true);
+          }
         }}
         className="m-0 h-dvh w-screen max-h-none max-w-none overflow-hidden border-0 bg-[#0f1115] p-0 text-[#e8eaf0]"
       >
         {peer && showExpandedDialog && (
           <div className="relative flex h-full w-full flex-col justify-between overflow-hidden select-none">
+            <h1 id={dialogTitleId} className="sr-only">
+              Call with {peer.ghost_name}
+            </h1>
+
             {/* Primary Media Stage */}
             <div className="absolute inset-0 flex items-center justify-center bg-[#0f1115]">
               {primaryIsVideo && primaryStreamActual ? (
@@ -1640,7 +1779,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                     mirrored={primaryMirrored}
                     contain={primaryContain}
                   />
-                  {/* Subtle top and bottom scrims so header and dock stay legible over bright video */}
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#0f1115]/80 via-[#0f1115]/30 to-transparent"
@@ -1660,7 +1798,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                   }}
                 >
                   <div className="relative flex items-center justify-center">
-                    {/* Outer subtle speech-amplitude ring */}
                     <span
                       aria-hidden="true"
                       style={{
@@ -1669,7 +1806,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                       }}
                       className="pointer-events-none absolute h-40 w-40 sm:h-48 sm:w-48 rounded-full border border-neutral-500 transition-[transform,opacity] duration-100 ease-out"
                     />
-                    {/* Inner tactile speech-amplitude ring */}
                     <span
                       aria-hidden="true"
                       style={{
@@ -1713,7 +1849,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            {/* Top Chrome Bar */}
+            {/* Top Chrome Bar — Minimize on left, clean timestamp-only pill in center, Switch Camera on right */}
             <header
               style={{
                 paddingTop: "max(0.875rem, env(safe-area-inset-top, 0px))",
@@ -1723,39 +1859,24 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setMinimized(true)}
-                aria-label="Minimize call to corner"
+                aria-label="Minimize call"
                 className="flex h-11 items-center gap-2 rounded-xl border border-neutral-800/90 bg-neutral-950/80 px-3.5 text-xs font-medium text-neutral-200 backdrop-blur-md transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
               >
                 <Minimize2 className="h-4 w-4" aria-hidden="true" />
                 <span className="hidden sm:inline">Minimize</span>
               </button>
 
-              {/* Header Identity Pill (always rendered as dialog's accessible <h1>, visually compact) */}
-              <div className="flex items-center gap-2.5 rounded-full border border-neutral-800/80 bg-neutral-950/80 px-3.5 py-1.5 backdrop-blur-md">
+              {/* Center: Call timestamp only (no green dot) */}
+              <div className="flex items-center gap-1.5 rounded-full border border-neutral-800/80 bg-neutral-950/80 px-3.5 py-1.5 backdrop-blur-md">
                 <span
-                  aria-hidden="true"
                   className={cn(
-                    "h-2 w-2 rounded-full",
-                    reconnecting
-                      ? "bg-amber-400 animate-pulse"
-                      : status === "connected"
-                        ? "bg-emerald-400"
-                        : "bg-neutral-400 animate-pulse",
+                    "text-xs sm:text-sm font-medium text-neutral-100",
+                    status === "connected" && !reconnecting && "font-mono tabular-nums",
+                    reconnecting && "text-amber-300",
                   )}
-                />
-                <h1 id={dialogTitleId} className="text-xs sm:text-sm font-medium text-white truncate max-w-40 sm:max-w-64">
-                  {peer.ghost_name}
-                </h1>
-                {primaryIsVideo && (
-                  <span
-                    className={cn(
-                      "text-xs text-neutral-300",
-                      status === "connected" && !reconnecting && "font-mono tabular-nums",
-                    )}
-                  >
-                    {statusText}
-                  </span>
-                )}
+                >
+                  {statusText}
+                </span>
                 {status === "connected" && primaryIsVideo && !peerMedia.audioEnabled && (
                   <MicOff
                     className="h-3.5 w-3.5 text-amber-400 shrink-0"
@@ -1764,16 +1885,19 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                 )}
               </div>
 
-              {/* Right slot: Flip camera when mobile/multi-cam video is active, or spacer for balanced centering */}
+              {/* Right slot: Flip camera when video is active */}
               <div className="flex min-w-11 justify-end">
                 {canFlipCamera && localMedia.videoEnabled && !localMedia.screenSharing && (
                   <button
                     type="button"
+                    disabled={switchingCamera}
                     onClick={() => void flipCamera()}
                     aria-label="Switch camera"
-                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-neutral-800/90 bg-neutral-950/80 text-neutral-200 backdrop-blur-md transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
+                    className="flex h-11 w-11 items-center justify-center rounded-xl border border-neutral-800/90 bg-neutral-950/80 text-neutral-200 backdrop-blur-md transition hover:border-neutral-700 hover:bg-neutral-900 hover:text-white disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer"
                   >
-                    <SwitchCamera className="h-4 w-4" />
+                    <SwitchCamera
+                      className={cn("h-4 w-4 transition-transform", switchingCamera && "rotate-180")}
+                    />
                   </button>
                 )}
               </div>
@@ -1828,29 +1952,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
                       </span>
                     )}
                   </button>
-                </div>
-              )}
-
-              {/* Subtle self-mic activity pill when in pure voice mode */}
-              {status === "connected" && !hasLocalVideo && (
-                <div className="flex items-center gap-2 rounded-full border border-neutral-800/80 bg-neutral-950/75 px-3 py-1 text-xs text-neutral-400 backdrop-blur-md">
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      transform: `scale(${1 + localLevel * 0.45})`,
-                    }}
-                    className={cn(
-                      "h-2 w-2 rounded-full transition-transform duration-75",
-                      !localMedia.audioEnabled
-                        ? "bg-rose-500"
-                        : localLevel > 0.08
-                          ? "bg-emerald-400"
-                          : "bg-neutral-600",
-                    )}
-                  />
-                  <span>
-                    {localMedia.audioEnabled ? "Microphone on" : "You are muted"}
-                  </span>
                 </div>
               )}
 

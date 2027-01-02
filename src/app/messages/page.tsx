@@ -84,6 +84,7 @@ function MessagesInner() {
   const {
     status: callStatus,
     peer: callPeer,
+    statusText: callStatusText,
     startCall,
     setMinimized: setCallMinimized,
   } = useCall();
@@ -774,10 +775,9 @@ function MessagesInner() {
             <button
               type="button"
               onClick={() => setCallMinimized(false)}
-              className="flex h-9 items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer shrink-0"
+              className="flex h-9 items-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-3 text-xs font-mono tabular-nums font-medium text-neutral-100 transition hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer shrink-0"
             >
-              <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>Return to call</span>
+              <span>{callStatusText}</span>
             </button>
           ) : (
             <div className="flex items-center gap-1.5 shrink-0">
@@ -890,17 +890,12 @@ function MessagesInner() {
                     >
                       {c.ghost_name}
                     </span>
-                    {callStatus !== "idle" && callPeer?.id === c.id ? (
-                      <span
-                        className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0"
-                        aria-label="In active call"
-                      />
-                    ) : isUnread ? (
+                    {isUnread && (
                       <span
                         className="h-2 w-2 rounded-full bg-rose-500 shrink-0"
                         aria-label="Unread message"
                       />
-                    ) : null}
+                    )}
                   </button>
                 );
               })
